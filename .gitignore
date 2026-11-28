@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Local data: raw API responses, generated at runtime (never committed)
+data/*
+!data/.gitkeep
+
+# Secrets and local settings (copy .env.example to .env)
+.env
+
+# Airflow (logs and runtime files written by the containers)
+logs/
+airflow.db
+airflow.cfg
+standalone_admin_password.txt
+
+# dbt build output and installed packages
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+.user.yml
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store

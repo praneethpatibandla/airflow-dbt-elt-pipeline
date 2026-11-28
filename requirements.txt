@@ -1,0 +1,8 @@
+# Dependencies for the Python extract / load code and its tests, used both on
+# the laptop and inside the Airflow image (added in step 02). Versions are
+# pinned so every machine and container installs exactly the same thing.
+# Airflow and dbt are added in later steps, together with the Docker setup
+# that runs them.
+requests==2.32.3
+psycopg2-binary==2.9.10
+pytest==8.3.3
