@@ -120,3 +120,67 @@ docker compose down
 The first start downloads the images (about 1.5 GB) and takes a few
 minutes. If `airflow-init` fails, `docker compose logs airflow-init`
 shows why.
+
+## 03. Central configuration from environment variables
+
+**What:** Added `src/weather_elt/config.py`. `Settings.from_env()` reads
+every setting the pipeline needs from environment variables and returns
+one frozen `Settings` object:
+
+- `locations`: the cities to extract, from `WEATHER_LOCATIONS`
+  (`name:lat:lon;...`) or a default list of five.
+- `start_date` / `end_date`: the inclusive date window, defaulting to
+  yesterday in UTC; `dates()` lists every day in it.
+- `landing_dir`: where raw responses go (`data/landing` on the laptop,
+  `/opt/airflow/data/landing` in the containers).
+- `warehouse`: host, port, database, user and password, with
+  `connect_kwargs()` ready for `psycopg2.connect(**kwargs)`.
+
+Invalid values fail immediately with a `ConfigError` that names the
+setting. `docker-compose.yml` now passes `WEATHER_LOCATIONS` and the
+landing folder to the Airflow containers, and `tests/test_config.py`
+covers defaults, parsing and every validation rule.
+
+**Why:**
+- **One place, read once.** Only `config.py` reads `os.environ`; the
+  extractor and loader will receive a `Settings` object. This is the
+  "config in the environment" rule of the twelve-factor app: the same
+  code runs on the laptop (`localhost:5433`) and in Docker
+  (`warehouse:5432`), only the environment differs. It also makes tests
+  simple: `from_env` takes any dict, and `today` can be fixed, so no test
+  depends on the real clock or the real environment.
+- **Fail fast, with a clear message.** A typo like `portland:45.5`
+  stops the run at start-up with "expected name:latitude:longitude",
+  instead of failing halfway through the extract or, worse, silently
+  loading the wrong city. Validation covers ranges (latitude -90..90),
+  slug-style names (they become folder names and table keys, so they
+  must be unique and path-safe), and date windows.
+- **Yesterday, not today.** Hourly data for the current day is still
+  incomplete. Loading only *finished* days means a row, once loaded,
+  does not change, which keeps the later incremental models simple. The
+  check `end_date < today` rejects windows that include today. UTC is
+  used so the laptop and the containers (which run in UTC) agree on what
+  "yesterday" is.
+- **A cap on the window** (92 days) catches typos like a start date a
+  year too early, which would send a huge request to a free API.
+  Backfills of longer periods will be split into daily Airflow runs in
+  step 18 instead of one large request.
+- **Empty means default.** docker compose turns an unset
+  `${WEATHER_LOCATIONS:-}` into an empty string, so empty and missing
+  are treated the same.
+- **Secrets stay out of logs.** The password field uses
+  `field(repr=False)`, so printing or logging `Settings` never shows it.
+  A test checks this.
+- **Frozen dataclasses** cannot be changed after they are created, so
+  no part of the pipeline can modify the settings another part relies on.
+
+**Try it:**
+```bash
+pytest -q tests/test_config.py
+cd src
+python -c "from weather_elt.config import Settings; print(Settings.from_env())"
+WEATHER_LOCATIONS="oslo:59.91:10.75" WEATHER_START_DATE=2026-11-01 WEATHER_END_DATE=2026-11-03 \
+  python -c "from weather_elt.config import Settings; s = Settings.from_env(); print(s.locations, s.dates())"
+WEATHER_LOCATIONS="oslo:95:10.75" python -c "from weather_elt.config import Settings; Settings.from_env()"
+# -> ConfigError: oslo: latitude 95.0 is outside -90..90
+```

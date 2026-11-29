@@ -80,6 +80,28 @@ docker compose exec warehouse psql -U weather -d weather   # SQL shell
 docker compose down            # stop (add -v to delete both databases)
 ```
 
+## Configuration
+
+All settings are environment variables, read in one place:
+[`src/weather_elt/config.py`](src/weather_elt/config.py). Everything has a
+default, so nothing must be set to get started.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WEATHER_LOCATIONS` | portland, seattle, new_york, london, hyderabad | `name:lat:lon;name:lat:lon` |
+| `WEATHER_START_DATE` / `WEATHER_END_DATE` | yesterday (UTC) | inclusive date window, `YYYY-MM-DD` |
+| `WEATHER_LANDING_DIR` | `data/landing` | where raw API responses are saved |
+| `WAREHOUSE_HOST` / `_PORT` / `_DB` / `_USER` / `_PASSWORD` | `localhost` / `5433` / `weather` / `weather` / `weather` | warehouse connection |
+
+Inside the Airflow containers, `docker-compose.yml` points the warehouse
+settings at the `warehouse` service and the landing folder at the mounted
+`data/` folder.
+
+```bash
+python -c "from weather_elt.config import Settings; print(Settings.from_env())"
+```
+(run from `src/`, or with `PYTHONPATH=src`)
+
 ## Run the tests
 
 ```bash

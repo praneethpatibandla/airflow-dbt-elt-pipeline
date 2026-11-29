@@ -44,6 +44,9 @@ x-airflow-common: &airflow-common
     WAREHOUSE_DB: ${WAREHOUSE_DB:-weather}
     WAREHOUSE_USER: ${WAREHOUSE_USER:-weather}
     WAREHOUSE_PASSWORD: ${WAREHOUSE_PASSWORD:-weather}
+    # Read by src/weather_elt/config.py. Empty means "use the built-in list".
+    WEATHER_LOCATIONS: ${WEATHER_LOCATIONS:-}
+    WEATHER_LANDING_DIR: /opt/airflow/data/landing
   volumes:
     - ./dags:/opt/airflow/dags
     - ./src:/opt/airflow/src
