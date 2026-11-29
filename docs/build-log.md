@@ -46,3 +46,77 @@ layout separates the three tools the pipeline uses:
 pip install -r requirements.txt
 pytest -q
 ```
+
+## 02. Docker Compose with Airflow and PostgreSQL
+
+**What:** Added `docker-compose.yml` with six services, plus `.env.example`
+documenting every setting it reads:
+
+- `airflow-db`: PostgreSQL 16 used only by Airflow for its metadata.
+- `warehouse`: a second PostgreSQL 16 for the pipeline's data, exposed on
+  the laptop at `localhost:5433`.
+- `airflow-init`: a one-off container that runs `airflow db migrate` to
+  create or upgrade Airflow's metadata tables, then exits.
+- `airflow-apiserver` (UI on port 8080), `airflow-scheduler` and
+  `airflow-dag-processor`: the long-running Airflow 3.0 components, all
+  from the official `apache/airflow:3.0.6` image.
+
+`dags/`, `src/`, `data/` and `logs/` are mounted into the containers, so
+editing a DAG or the Python code on the laptop is picked up without
+rebuilding anything. `tests/test_docker_compose.py` checks the file
+statically: every `${VARIABLE}` it uses is listed in `.env.example`, and
+the metadata and warehouse databases are separate services with separate
+volumes.
+
+**Why:**
+- **Two databases, not one.** Airflow's metadata database is part of
+  the orchestrator: it is migrated on every Airflow upgrade, and its
+  tables are not yours to query or model. The warehouse is where the
+  data lives and what dbt builds into. Keeping them apart means a broken
+  Airflow upgrade cannot touch the data, the warehouse can be backed up,
+  resized or swapped (for Azure Database for PostgreSQL, Snowflake...)
+  on its own, and dbt never sees Airflow's tables. In the cloud these
+  would be two managed services; locally they are two containers.
+- **Airflow 3 components.** Airflow 3 split the old webserver into an
+  *API server* (UI + REST API, and the "execution API" that running
+  tasks use to report their state) and moved DAG file parsing out of the
+  scheduler into its own *DAG processor*. Tasks no longer write to the
+  metadata database directly; they call the API server. That is why
+  every container gets the same `AIRFLOW__API_AUTH__JWT_SECRET`: the
+  scheduler signs a token for each task and the API server must be able
+  to verify it. There is no triggerer yet because nothing uses
+  deferrable operators.
+- **LocalExecutor** runs each task as a subprocess of the scheduler.
+  CeleryExecutor (with Redis and workers) is what you use to spread tasks
+  over many machines; on one laptop it would only add moving parts.
+- **Healthchecks + `depends_on` conditions** give a reliable start
+  order: Airflow waits until PostgreSQL accepts connections, and the
+  long-running components wait until `airflow-init` has *finished
+  successfully*, so they never start against a half-migrated database.
+- **Configuration through environment variables.** Any Airflow setting
+  can be set as `AIRFLOW__<SECTION>__<KEY>`, so no `airflow.cfg` is
+  committed. Secrets come from `.env`, which git ignores; the defaults
+  in the compose file are for local development only. The UI has no
+  login (`SIMPLE_AUTH_MANAGER_ALL_ADMINS`), which is fine on a laptop and
+  must never be used on a shared machine.
+- **Inside the network, services find each other by name.** The
+  pipeline code reaches the warehouse at `warehouse:5432`; from the
+  laptop it is `localhost:5433`. The next step reads these from
+  environment variables so the same code works in both places.
+- **No custom image yet.** The official image already contains
+  `requests` and the PostgreSQL driver the extract and load code needs.
+  A small Dockerfile is added in step 09, when dbt has to be installed.
+
+**Try it:**
+```bash
+cp .env.example .env     # Linux: set AIRFLOW_UID to the output of `id -u`
+mkdir -p logs
+docker compose up -d
+docker compose ps        # all services "running", most "healthy"
+# open http://localhost:8080 in a browser: Airflow UI, no DAGs yet
+docker compose exec warehouse psql -U weather -d weather -c "select version();"
+docker compose down
+```
+The first start downloads the images (about 1.5 GB) and takes a few
+minutes. If `airflow-init` fails, `docker compose logs airflow-init`
+shows why.

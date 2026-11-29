@@ -1,0 +1,139 @@
+# Local stack for the weather ELT pipeline.
+#
+#   airflow-db      PostgreSQL that only Airflow uses (its metadata: DAG runs,
+#                   task states, logs index). We never put pipeline data here.
+#   warehouse       PostgreSQL that holds the pipeline's data (raw, staging,
+#                   marts). Exposed on the laptop at localhost:5433.
+#   airflow-init    one-off job: creates / upgrades Airflow's metadata tables.
+#   airflow-apiserver, airflow-scheduler, airflow-dag-processor
+#                   the long-running Airflow 3 components.
+#
+# Start:  docker compose up -d      UI: http://localhost:8080
+# Stop:   docker compose down       (add -v to also delete both databases)
+#
+# Values like ${WAREHOUSE_USER:-weather} are read from a .env file next to
+# this one (copy .env.example), falling back to the default after ":-".
+
+x-airflow-common: &airflow-common
+  image: apache/airflow:3.0.6
+  # On Linux, files the containers write into ./logs and ./data are owned by
+  # this user id. Set AIRFLOW_UID to your own id (`id -u`) in .env.
+  user: "${AIRFLOW_UID:-50000}:0"
+  environment:
+    # LocalExecutor runs tasks as subprocesses of the scheduler: no Celery or
+    # Redis needed, which is plenty for one laptop and a handful of tasks.
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db:5432/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-}
+    # In Airflow 3 tasks report their state to the API server over HTTP, and
+    # every component must sign / verify those calls with the same secret.
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-local-dev-jwt-secret-change-me}
+    AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET_KEY:-local-dev-api-secret-change-me}
+    # Local development only: no login screen, everyone is admin.
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # The DAGs import the pipeline code from src/weather_elt.
+    PYTHONPATH: /opt/airflow/src
+    # Where the pipeline code finds the warehouse (service name, not localhost:
+    # inside the Docker network each service is reachable by its name).
+    WAREHOUSE_HOST: warehouse
+    WAREHOUSE_PORT: "5432"
+    WAREHOUSE_DB: ${WAREHOUSE_DB:-weather}
+    WAREHOUSE_USER: ${WAREHOUSE_USER:-weather}
+    WAREHOUSE_PASSWORD: ${WAREHOUSE_PASSWORD:-weather}
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./src:/opt/airflow/src
+    - ./data:/opt/airflow/data
+    - ./logs:/opt/airflow/logs
+  depends_on: &airflow-depends-on
+    airflow-db:
+      condition: service_healthy
+    warehouse:
+      condition: service_healthy
+
+services:
+  airflow-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  warehouse:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${WAREHOUSE_USER:-weather}
+      POSTGRES_PASSWORD: ${WAREHOUSE_PASSWORD:-weather}
+      POSTGRES_DB: ${WAREHOUSE_DB:-weather}
+    ports:
+      # 5433 on the laptop, so it does not clash with a local PostgreSQL on 5432.
+      - "${WAREHOUSE_HOST_PORT:-5433}:5432"
+    volumes:
+      - warehouse-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  airflow-init:
+    <<: *airflow-common
+    # The image entrypoint runs `airflow <command>`, so this is `airflow db migrate`.
+    command: db migrate
+    restart: "no"
+
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/version"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  airflow-db-data:
+  warehouse-data:

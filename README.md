@@ -51,12 +51,33 @@ pytest, GitHub Actions.
 ## Setup
 
 Requires Python 3.10+ for the tests, and Docker Desktop (or Docker Engine
-with Compose) for running the pipeline, which is added in step 02.
+with Compose v2) for running the pipeline.
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+```
+
+## Start the stack
+
+```bash
+cp .env.example .env           # optional on macOS / Windows, defaults work
+mkdir -p logs                  # Linux: also set AIRFLOW_UID=$(id -u) in .env
+docker compose up -d
+docker compose ps              # wait until the services are "healthy"
+```
+
+| Service | What it is | From the laptop |
+| --- | --- | --- |
+| `airflow-apiserver` | Airflow UI and API | http://localhost:8080 (no login, local only) |
+| `airflow-scheduler`, `airflow-dag-processor` | schedule and parse DAGs | - |
+| `airflow-db` | PostgreSQL for Airflow's own metadata | not exposed |
+| `warehouse` | PostgreSQL for the pipeline's data | `localhost:5433`, user / password / db `weather` |
+
+```bash
+docker compose exec warehouse psql -U weather -d weather   # SQL shell
+docker compose down            # stop (add -v to delete both databases)
 ```
 
 ## Run the tests
