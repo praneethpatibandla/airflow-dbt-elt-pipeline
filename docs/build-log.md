@@ -184,3 +184,78 @@ WEATHER_LOCATIONS="oslo:59.91:10.75" WEATHER_START_DATE=2026-11-01 WEATHER_END_D
 WEATHER_LOCATIONS="oslo:95:10.75" python -c "from weather_elt.config import Settings; Settings.from_env()"
 # -> ConfigError: oslo: latitude 95.0 is outside -90..90
 ```
+
+## 04. Open-Meteo API client with timeouts, retries and response validation
+
+**What:** Added `src/weather_elt/open_meteo.py` with an `OpenMeteoClient`.
+`fetch_hourly(location, start, end)` sends one GET request to the
+Open-Meteo forecast endpoint for five hourly variables (temperature,
+relative humidity, precipitation, wind speed, weather code) in UTC, and
+returns the JSON only after it has been validated:
+
+- `build_session()` returns a `requests.Session` with a urllib3 `Retry`
+  policy: up to 3 retries with exponential backoff (about 1s, 2s, 4s) for
+  connection errors, timeouts, HTTP 429 and 5xx, honouring `Retry-After`.
+- Every request has a `(connect, read)` timeout of `(5, 30)` seconds.
+- Other HTTP errors raise `OpenMeteoError` with the API's own `reason`
+  (Open-Meteo answers bad requests with `{"error": true, "reason": ...}`).
+- `validate_hourly_response()` raises `InvalidResponseError` unless the
+  response is in UTC, has exactly one timestamp per hour from `start`
+  00:00 to `end` 23:00, and every requested variable has a unit and one
+  numeric (or null) value per hour, with at least one non-null value.
+
+`tests/test_open_meteo.py` replaces the network with a fake session, so
+the tests are fast and run offline.
+
+**Why:**
+- **Timeouts are not optional.** `requests` has *no* timeout by default:
+  if the server accepts the connection and never answers, the call waits
+  forever and the Airflow task holds a worker slot until someone kills
+  it. With a timeout the task fails, and Airflow's own retries take over.
+- **Retry the right failures.** A 503 or a dropped connection is usually
+  temporary, so trying again a few seconds later often works. A 400
+  ("start_date out of range") will fail identically every time, so
+  retrying only wastes time and hides the real error. Exponential backoff
+  spaces out the attempts so a struggling or rate-limiting API gets room
+  to recover; hammering it would make things worse. Only GET is retried,
+  because a GET can safely be repeated (it is *idempotent*).
+- **Two layers of retries.** These HTTP retries handle short blips within
+  one task attempt (seconds). Airflow task retries, added in step 19,
+  handle longer outages (minutes). Each layer handles the failures it is
+  closest to.
+- **Validate at the edge.** The API is a system we do not control.
+  Checking the response *before* it is saved turns "the data looks odd
+  in a dashboard next week" into "the extract task failed today with
+  'expected 24 hourly timestamps, got 23'". It is a small *data contract*:
+  the shape downstream code relies on is written down and enforced in
+  one place. Single null hours are allowed (real sources have gaps,
+  and dbt tests can report on them later), but a variable with *no*
+  values at all means the API has no data for that range.
+- **UTC.** In UTC every day has exactly 24 hours. In a local time zone a
+  daylight-saving day has 23 or 25, which breaks simple checks and
+  creates duplicate or missing hours. Converting to local time is a
+  presentation concern, done later in SQL if needed.
+- **Dependency injection for tests.** The client takes the session as an
+  argument, so tests pass a fake object instead of patching `requests`
+  or calling the real API. Tests that hit the network are slow, flaky,
+  and fail when you are offline.
+- **Forecast vs archive endpoint.** The forecast endpoint also serves
+  the recent past (the last few months), which matches the 92-day window
+  cap in `config.py`. For older history Open-Meteo has an archive
+  endpoint with the same parameters and response shape; only `base_url`
+  would change.
+
+**Try it:**
+```bash
+pytest -q tests/test_open_meteo.py
+cd src
+python -c "
+from datetime import date, timedelta
+from weather_elt.config import DEFAULT_LOCATIONS
+from weather_elt.open_meteo import OpenMeteoClient
+day = date.today() - timedelta(days=2)
+data = OpenMeteoClient().fetch_hourly(DEFAULT_LOCATIONS[0], day, day)
+print(data['hourly']['time'][:3], data['hourly']['temperature_2m'][:3], data['hourly_units'])
+"
+```
+The last command calls the real API, so it needs an internet connection.

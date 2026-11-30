@@ -8,7 +8,7 @@ was added and why.
 - [x] 01. Project structure, dependencies and roadmap
 - [x] 02. Docker Compose with Airflow and PostgreSQL (warehouse database separate from Airflow's metadata)
 - [x] 03. Central configuration: locations, date windows and database settings from environment variables
-- [ ] 04. Open-Meteo API client with timeouts, retries and response validation
+- [x] 04. Open-Meteo API client with timeouts, retries and response validation
 - [ ] 05. Extractor that saves raw API responses to a landing folder, one file per location and day
 
 ## Phase 2 - Load
