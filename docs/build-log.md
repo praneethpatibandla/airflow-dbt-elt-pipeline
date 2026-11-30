@@ -259,3 +259,72 @@ print(data['hourly']['time'][:3], data['hourly']['temperature_2m'][:3], data['ho
 "
 ```
 The last command calls the real API, so it needs an internet connection.
+
+## 05. Extractor that saves raw API responses to a landing folder
+
+**What:** Added `src/weather_elt/extract.py`. `extract(settings)` loops over
+every location and day in the configured window, calls the Open-Meteo
+client once per location and day, and saves each response to
+`data/landing/<location>/<YYYY-MM-DD>.json`. The file wraps the untouched
+API response in a small envelope: the location, the date, `extracted_at`
+(UTC) and the exact request (`source.url` and `source.params`).
+`python -m weather_elt.extract` runs it from the command line with the
+settings from step 03. `tests/test_extract.py` uses a fake client and a
+temporary folder.
+
+**Why:**
+- **A landing zone.** Saving the raw response to a file *before*
+  loading it splits "talk to the API" from "talk to the database". If
+  the load fails (warehouse down, a bug in the loader), the load can be
+  retried from the files without calling the API again. In the cloud
+  this folder would be a container in Azure Data Lake Storage or an S3
+  bucket; the idea is the same.
+- **One file per location and day.** A day is the unit Airflow will
+  schedule (one run per day, step 08) and the unit the loader will
+  replace (step 07). When files line up with that unit, rerunning or
+  backfilling one day touches exactly one file per city, and the file
+  name alone says what is in it. The cost is more, smaller requests
+  (5 cities x 1 day = 5 requests per daily run), which is nothing for
+  this API.
+- **Raw means untouched.** The API response is stored exactly as
+  received, under `response`. No renaming, no type conversion, no
+  filtering: those are transformations, and in ELT they happen in dbt
+  where they can be changed and re-run. The envelope only *adds*
+  metadata. `source.params` records exactly what was asked for, which is
+  what you need when someone asks "where did this number come from?"
+  (this is called *lineage*).
+- **`extracted_at` is not the weather date.** `date` is the day the
+  data describes (*event time*); `extracted_at` is when we fetched it
+  (*processing time*). Keeping both lets you tell a late reload of old
+  data apart from new data, and the loader will add a third timestamp,
+  when the row was loaded.
+- **Idempotent by design.** Running the extract twice for the same day
+  replaces the file instead of creating a second copy, so retries and
+  backfills are safe. The rule "same input, same result, however many
+  times you run it" is called *idempotency*, and it is what makes a
+  pipeline safe to re-run without manual clean-up.
+- **Atomic writes.** Each file is written to a temporary file in the same
+  folder and then renamed over the target with `os.replace`. A rename
+  inside one filesystem is atomic: readers see the old file or the
+  complete new one, never half a JSON document, even if the process is
+  killed mid-write. A test forces a failure halfway through and checks
+  the old file survives and no temp file is left behind.
+- **Fail the task, not silently skip.** If one city fails after the
+  client's retries, the extract raises. A half-successful run that
+  reports success would leave a quiet gap in the data. Because writes
+  are idempotent, Airflow can simply retry the whole task.
+
+**Try it:**
+```bash
+pytest -q tests/test_extract.py
+PYTHONPATH=src python -m weather_elt.extract
+ls data/landing/*/
+python -m json.tool data/landing/portland/*.json | head -40
+# a three-day window, only two cities
+WEATHER_LOCATIONS="oslo:59.91:10.75;lima:-12.05:-77.04" \
+WEATHER_START_DATE=2026-11-20 WEATHER_END_DATE=2026-11-22 \
+  PYTHONPATH=src python -m weather_elt.extract
+# inside the running Docker stack (writes to the same ./data folder)
+docker compose exec airflow-scheduler python -m weather_elt.extract
+```
+The extract calls the real API, so it needs an internet connection.

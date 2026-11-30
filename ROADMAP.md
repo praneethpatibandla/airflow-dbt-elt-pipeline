@@ -9,7 +9,7 @@ was added and why.
 - [x] 02. Docker Compose with Airflow and PostgreSQL (warehouse database separate from Airflow's metadata)
 - [x] 03. Central configuration: locations, date windows and database settings from environment variables
 - [x] 04. Open-Meteo API client with timeouts, retries and response validation
-- [ ] 05. Extractor that saves raw API responses to a landing folder, one file per location and day
+- [x] 05. Extractor that saves raw API responses to a landing folder, one file per location and day
 
 ## Phase 2 - Load
 - [ ] 06. Raw schema in PostgreSQL and a loader that stores responses as JSONB with load metadata

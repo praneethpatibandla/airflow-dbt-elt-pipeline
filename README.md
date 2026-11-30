@@ -102,6 +102,27 @@ python -c "from weather_elt.config import Settings; print(Settings.from_env())"
 ```
 (run from `src/`, or with `PYTHONPATH=src`)
 
+## Extract raw weather data
+
+The extractor calls Open-Meteo once per location and day and saves each
+response, untouched, inside a small metadata envelope:
+
+```
+data/landing/<location>/<YYYY-MM-DD>.json
+```
+
+```bash
+PYTHONPATH=src python -m weather_elt.extract                 # yesterday (UTC)
+WEATHER_START_DATE=2026-11-20 WEATHER_END_DATE=2026-11-22 \
+  PYTHONPATH=src python -m weather_elt.extract               # a date window
+docker compose exec airflow-scheduler python -m weather_elt.extract   # inside Docker
+```
+
+Requests time out, temporary failures (429, 5xx, dropped connections) are
+retried with backoff, and every response is validated before it is saved
+([`open_meteo.py`](src/weather_elt/open_meteo.py)). Re-running for the same
+dates replaces the files instead of adding duplicates.
+
 ## Run the tests
 
 ```bash
