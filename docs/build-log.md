@@ -328,3 +328,73 @@ WEATHER_START_DATE=2026-11-20 WEATHER_END_DATE=2026-11-22 \
 docker compose exec airflow-scheduler python -m weather_elt.extract
 ```
 The extract calls the real API, so it needs an internet connection.
+
+## 06. Raw schema in PostgreSQL and a loader that stores responses as JSONB
+
+**What:** Added the first warehouse table and the code that fills it.
+
+- `sql/raw_schema.sql` creates the `raw` schema and `raw.weather_responses`:
+  one row per location and day, with the API response in a `jsonb`
+  column, the request that produced it (`source_url`, `source_params`) and
+  four load metadata columns: `extracted_at` (when the API was called),
+  `loaded_at` (when the row was inserted, defaulting to `now()`),
+  `load_id` (a UUID per loader run) and `source_file` (the landing file,
+  relative to the landing folder). Every statement uses `if not exists`.
+- `src/weather_elt/load.py` reads the landing file for every location and
+  day in the configured window, checks each one, and inserts the rows.
+  It runs the DDL first, so a fresh warehouse needs no setup step.
+  `python -m weather_elt.load` runs it from the command line.
+- `docker-compose.yml` mounts `sql/` into the Airflow containers so the
+  loader finds the DDL there too.
+- `tests/test_load.py` uses a fake database connection that records SQL,
+  so the tests need neither PostgreSQL nor the driver.
+
+**Why:**
+- **JSONB in the raw layer.** The raw table stores the response *as the
+  API sent it*, not split into columns. If Open-Meteo adds a field, or we
+  later request another variable, nothing in the load breaks, and the
+  history already loaded still has everything the source said. Parsing
+  JSON into typed columns is a transformation, and transformations belong
+  in dbt (step 11), where they are versioned SQL that can be rebuilt from
+  this table at any time. `jsonb` (not `json`) is stored in a parsed
+  binary form, so PostgreSQL can query inside it efficiently.
+- **Load metadata answers "where did this row come from?"** When a number
+  in a report looks wrong, `load_id` finds every row from the same run,
+  `source_file` points at the exact file on disk, and `extracted_at` vs
+  `loaded_at` shows whether a row was loaded late. `loaded_at` comes from
+  the database's `now()`, which is the *transaction* start time, so all
+  rows of one load share it. Adding these columns costs almost nothing
+  and is standard practice in any raw/bronze layer.
+- **Validate everything, then write.** The loader reads and checks all
+  files before it opens a transaction. A missing file (the extract did
+  not run) or a file whose contents do not match its path (copied into
+  the wrong folder) fails the load with the file name in the message,
+  and the database is not touched.
+- **One transaction for the whole batch.** Either every row of a load is
+  committed or none is. Without that, a crash halfway through would
+  leave some cities loaded and others not, and nobody would know which
+  without checking row by row. *Atomicity* is the "A" in ACID.
+- **Schema as code, applied idempotently.** The table definition lives in
+  git next to the code that writes it, and running it again does nothing.
+  Bigger teams use a migration tool (Flyway, Alembic) that tracks which
+  numbered scripts have run; one idempotent file is enough here.
+- **Plain DB-API.** The loader only uses `cursor.execute` with `%s`
+  parameters (never string formatting, which would allow SQL injection
+  and break on quotes) and sends JSON as text with a `::jsonb` cast. That
+  keeps it independent of psycopg2 extras and easy to test with a fake.
+- **Known gap: reruns duplicate.** Running the loader twice for the same
+  day inserts the rows twice. That is fixed in the next step, which makes
+  reruns replace data instead of appending to it.
+
+**Try it:**
+```bash
+pytest -q tests/test_load.py
+docker compose up -d warehouse
+PYTHONPATH=src python -m weather_elt.extract
+PYTHONPATH=src python -m weather_elt.load
+docker compose exec warehouse psql -U weather -d weather -c "
+  select location_name, weather_date, load_id, loaded_at,
+         jsonb_array_length(response -> 'hourly' -> 'time') as hours
+  from raw.weather_responses order by 1, 2;"
+docker compose exec warehouse psql -U weather -d weather -c "\d raw.weather_responses"
+```

@@ -50,6 +50,8 @@ x-airflow-common: &airflow-common
   volumes:
     - ./dags:/opt/airflow/dags
     - ./src:/opt/airflow/src
+    # DDL for the raw schema, applied by the loader (weather_elt.load).
+    - ./sql:/opt/airflow/sql
     - ./data:/opt/airflow/data
     - ./logs:/opt/airflow/logs
   depends_on: &airflow-depends-on

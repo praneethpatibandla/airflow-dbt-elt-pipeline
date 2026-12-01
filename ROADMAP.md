@@ -12,7 +12,7 @@ was added and why.
 - [x] 05. Extractor that saves raw API responses to a landing folder, one file per location and day
 
 ## Phase 2 - Load
-- [ ] 06. Raw schema in PostgreSQL and a loader that stores responses as JSONB with load metadata
+- [x] 06. Raw schema in PostgreSQL and a loader that stores responses as JSONB with load metadata
 - [ ] 07. Idempotent reruns: replace a location and date window in one transaction
 - [ ] 08. First Airflow DAG: extract then load, once a day
 

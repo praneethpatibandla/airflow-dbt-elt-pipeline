@@ -123,6 +123,25 @@ retried with backoff, and every response is validated before it is saved
 ([`open_meteo.py`](src/weather_elt/open_meteo.py)). Re-running for the same
 dates replaces the files instead of adding duplicates.
 
+## Load into the warehouse
+
+The loader reads the landing files for the same locations and date window
+and inserts one row per location and day into `raw.weather_responses`: the
+untouched API response as `jsonb`, plus load metadata (`extracted_at`,
+`loaded_at`, `load_id`, `source_file`). It creates the `raw` schema and
+table on first use ([`sql/raw_schema.sql`](sql/raw_schema.sql)).
+
+```bash
+docker compose up -d warehouse                               # only the database is needed
+PYTHONPATH=src python -m weather_elt.load                    # yesterday (UTC)
+docker compose exec airflow-scheduler python -m weather_elt.load   # inside Docker
+docker compose exec warehouse psql -U weather -d weather \
+  -c "select location_name, weather_date, loaded_at from raw.weather_responses;"
+```
+
+All files are read and checked before anything is written, and all rows
+are inserted in one transaction, so a failed load leaves the table as it was.
+
 ## Run the tests
 
 ```bash
