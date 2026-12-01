@@ -12,8 +12,11 @@ The work is done in two phases:
 
 1. Read and check *every* file first. A missing or malformed file stops the
    load before the database is touched.
-2. Write all rows in a single transaction. Either the whole batch is
-   committed or none of it is, so a failure never leaves half a load behind.
+2. In a single transaction, delete what the table already holds for those
+   locations and dates, then insert the new rows. Either the whole batch is
+   committed or none of it is, so a failure never leaves half a load behind,
+   and running the load again for the same window *replaces* the rows
+   instead of duplicating them (the load is idempotent).
 
 Run it on its own (from the repo root, with the Docker warehouse running):
 
@@ -61,6 +64,13 @@ INSERT_SQL = (
     f"insert into {RAW_TABLE} ({', '.join(INSERT_COLUMNS)}) values ("
     + ", ".join(_PLACEHOLDERS.get(col, "%s") for col in INSERT_COLUMNS)
     + ")"
+)
+
+# Removes the rows a load is about to replace. `= any(%s)` takes a Python
+# list, which psycopg2 sends as a PostgreSQL array.
+DELETE_WINDOW_SQL = (
+    f"delete from {RAW_TABLE} "
+    "where location_name = any(%s) and weather_date between %s and %s"
 )
 
 
@@ -163,29 +173,64 @@ def ensure_raw_schema(cursor: Any, ddl_path: Path = RAW_SCHEMA_SQL) -> None:
     cursor.execute(ddl_path.read_text(encoding="utf-8"))
 
 
-def write_rows(conn: Any, rows: list[RawRow], load_id: str) -> None:
-    """Insert `rows` in one transaction: all of them are committed, or none."""
+def replace_window(
+    conn: Any,
+    rows: list[RawRow],
+    load_id: str,
+    location_names: list[str],
+    start: date,
+    end: date,
+) -> int:
+    """Replace everything stored for `location_names` from `start` to `end` with `rows`.
+
+    Delete and insert run in one transaction. Other sessions (dbt, a
+    dashboard) keep seeing the old rows until the commit and then see the
+    new ones: never an empty or half-loaded window. Returns the number of
+    rows deleted, which is 0 on a first load and the old row count on a rerun.
+    """
+    for row in rows:
+        if row.location_name not in location_names or not start <= row.weather_date <= end:
+            # The delete would not cover this row, so a rerun would duplicate it.
+            raise ValueError(
+                f"row {row.location_name} / {row.weather_date} is outside the load window"
+            )
+
     try:
         with conn.cursor() as cur:
             ensure_raw_schema(cur)
+            cur.execute(DELETE_WINDOW_SQL, (list(location_names), start, end))
+            deleted = cur.rowcount
             for row in rows:
                 cur.execute(INSERT_SQL, row.as_params(load_id))
         conn.commit()
     except Exception:
         conn.rollback()
         raise
+    return deleted
 
 
 def load(settings: Settings, conn: Any, load_id: str | None = None) -> int:
-    """Load every landing file in the settings' window. Returns the number of rows."""
+    """Load every landing file in the settings' window. Returns the number of rows.
+
+    Safe to run any number of times for the same window: each run replaces
+    the rows of the previous one.
+    """
     load_id = load_id or str(uuid.uuid4())
     rows = read_landing_files(settings)  # phase 1: fail before touching the database
-    write_rows(conn, rows, load_id)  # phase 2: one transaction
+    deleted = replace_window(  # phase 2: one transaction
+        conn,
+        rows,
+        load_id,
+        location_names=[loc.name for loc in settings.locations],
+        start=settings.start_date,
+        end=settings.end_date,
+    )
     log.info(
-        "Loaded %d row(s) into %s (load_id=%s): %d location(s) x %d day(s)",
+        "Loaded %d row(s) into %s (load_id=%s, replaced %d): %d location(s) x %d day(s)",
         len(rows),
         RAW_TABLE,
         load_id,
+        deleted,
         len(settings.locations),
         len(settings.dates()),
     )

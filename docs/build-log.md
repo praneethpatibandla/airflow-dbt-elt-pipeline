@@ -398,3 +398,82 @@ docker compose exec warehouse psql -U weather -d weather -c "
   from raw.weather_responses order by 1, 2;"
 docker compose exec warehouse psql -U weather -d weather -c "\d raw.weather_responses"
 ```
+
+## 07. Idempotent reruns: replace a location and date window in one transaction
+
+**What:** The loader now *replaces* data instead of appending it. In
+`src/weather_elt/load.py`, `replace_window()` runs, in one transaction:
+
+1. the raw schema DDL,
+2. `delete from raw.weather_responses where location_name = any(%s) and
+   weather_date between %s and %s` for the locations and dates being
+   loaded,
+3. one insert per landing file.
+
+The log line now says how many rows were replaced (0 on a first load).
+`replace_window()` also refuses rows that fall outside the window it
+deletes, since those would be duplicated on the next rerun.
+
+`sql/raw_schema.sql` gets a **unique index** on `(location_name,
+weather_date)`, replacing the plain index from step 06. Before creating it,
+a one-time clean-up deletes duplicates that a rerun under step 06 could
+have stored, keeping the most recently loaded copy; on a clean table it
+deletes nothing. New tests check that a rerun issues exactly the same
+statements as a first load, that a failed rerun rolls back the delete too,
+and that the DDL declares the unique key.
+
+**Why:**
+- **Idempotency is what makes retries and backfills safe.** Airflow will
+  retry failed tasks (step 19) and re-run past days (step 18), and people
+  re-run things by hand when debugging. If every run appends, each of
+  those doubles the data and every sum downstream is wrong. If every run
+  *replaces* its own slice, running a day once or five times gives the
+  same table. Step 05 made the extract idempotent (files are overwritten);
+  this makes the load idempotent too, so the whole pipeline can be
+  re-run for any day.
+- **Delete + insert of a window ("delete-insert" or "partition
+  overwrite").** The unit of work is a set of locations and dates, so the
+  loader removes exactly that set and writes it again. It is the same idea
+  as overwriting a partition in Spark or Delta (`replaceWhere`) or a dbt
+  `delete+insert` incremental model. The alternative, an upsert
+  (`insert ... on conflict (location_name, weather_date) do update`),
+  would also work for this table, but it only touches rows that are in
+  the new batch: if a source ever returned *fewer* rows for a window, the
+  stale ones would survive. Replacing the window never leaves leftovers.
+- **Why one transaction matters here.** If the delete committed and the
+  inserts then failed, the window would be *empty*: worse than a
+  duplicate, because a missing day looks like "no rain" in a report.
+  Inside one transaction the delete is undone with the inserts. Other
+  sessions (dbt, a dashboard) keep seeing the old rows until the commit,
+  then the new ones, never an empty window, because PostgreSQL shows each
+  query a consistent snapshot (MVCC).
+- **Let the database enforce the rule too.** The loader guarantees one
+  row per location and day, but code has bugs and people run manual
+  inserts. The unique index makes PostgreSQL reject a second copy with an
+  error, which is far better than doubled numbers nobody notices. It is
+  the *grain* of the table, written down as a constraint. If two loads
+  for the same day ever ran at the same time, the second would wait for
+  the first's lock or fail on the index instead of silently duplicating.
+- **Evolving a schema that already has data.** Adding a unique index to
+  a table that may already contain duplicates fails, so the clean-up
+  runs first. Which copy to keep is a decision, not a detail: the latest
+  `loaded_at` is the most recent view of the source. In a team this would
+  be a numbered, run-once migration; here the statement is cheap (a
+  self-join on a small table, using the index) and does nothing once the
+  table is clean, so it stays in the idempotent DDL file.
+
+**Try it:**
+```bash
+pytest -q tests/test_load.py
+docker compose up -d warehouse
+PYTHONPATH=src python -m weather_elt.extract
+PYTHONPATH=src python -m weather_elt.load     # "... replaced 0 ..."
+PYTHONPATH=src python -m weather_elt.load     # "... replaced 5 ...", same rows
+docker compose exec warehouse psql -U weather -d weather -c "
+  select location_name, weather_date, count(*) as copies, max(loaded_at) as loaded_at
+  from raw.weather_responses group by 1, 2 order by 1, 2;"
+# every row shows copies = 1, with the loaded_at of the second run
+docker compose exec warehouse psql -U weather -d weather -c "
+  insert into raw.weather_responses select * from raw.weather_responses limit 1;"
+# ERROR: duplicate key value violates unique constraint "weather_responses_location_date_key"
+```

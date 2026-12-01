@@ -139,8 +139,20 @@ docker compose exec warehouse psql -U weather -d weather \
   -c "select location_name, weather_date, loaded_at from raw.weather_responses;"
 ```
 
-All files are read and checked before anything is written, and all rows
-are inserted in one transaction, so a failed load leaves the table as it was.
+All files are read and checked before anything is written. Then, in one
+transaction, the loader deletes the rows already stored for those
+locations and dates and inserts the new ones. So:
+
+- **Reruns are safe.** Loading the same day twice leaves one row per
+  location and day, not two (a unique index on `location_name, weather_date`
+  enforces it).
+- **A failed load changes nothing.** The delete is rolled back together
+  with the inserts, so the previous rows stay in place.
+
+```bash
+WEATHER_START_DATE=2026-11-20 WEATHER_END_DATE=2026-11-22 \
+  PYTHONPATH=src python -m weather_elt.load                  # reload a window
+```
 
 ## Run the tests
 
