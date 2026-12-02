@@ -37,6 +37,7 @@ again.
 dags/             Airflow DAGs (orchestration only, no business logic)
 src/weather_elt/  Python extract and load code, imported by the DAGs
 dbt/              dbt project: sources, staging models, marts, tests
+Dockerfile        Airflow image with dbt installed
 sql/              DDL for the raw schema
 tests/            unit tests (pytest)
 docs/             build log and design notes
@@ -64,7 +65,7 @@ pip install -r requirements.txt
 ```bash
 cp .env.example .env           # optional on macOS / Windows, defaults work
 mkdir -p logs                  # Linux: also set AIRFLOW_UID=$(id -u) in .env
-docker compose up -d
+docker compose up -d --build   # --build: (re)build the Airflow image with dbt
 docker compose ps              # wait until the services are "healthy"
 ```
 
@@ -174,6 +175,27 @@ receives that window, so both tasks always work on the same days, even if
 the load is retried after midnight. The task code lives in
 [`src/weather_elt/pipeline.py`](src/weather_elt/pipeline.py); the DAG file
 only wires it together.
+
+## Transform with dbt
+
+The dbt project is in [`dbt/`](dbt/). dbt is installed in the Airflow image
+(in its own virtual environment, see the [`Dockerfile`](Dockerfile)), and
+[`dbt/profiles.yml`](dbt/profiles.yml) reads the same `WAREHOUSE_*`
+variables as the Python code, so it connects to the warehouse both inside
+the containers and from the laptop.
+
+```bash
+docker compose exec airflow-scheduler dbt debug     # "All checks passed!"
+docker compose exec airflow-scheduler dbt build     # run models and tests
+```
+
+Models go to the `staging` and `marts` schemas of the warehouse. To run dbt
+on the laptop instead (against `localhost:5433`):
+
+```bash
+python -m venv .venv-dbt && .venv-dbt/bin/pip install -r requirements-dbt.txt
+cd dbt && DBT_PROFILES_DIR=. ../.venv-dbt/bin/dbt debug
+```
 
 ## Run the tests
 

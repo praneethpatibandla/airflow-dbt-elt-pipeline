@@ -1,0 +1,6 @@
+# dbt, installed into its own virtual environment inside the Airflow image
+# (see Dockerfile), so its dependencies never clash with Airflow's.
+# Also usable on the laptop to run dbt against the Docker warehouse:
+#   python -m venv .venv-dbt && .venv-dbt/bin/pip install -r requirements-dbt.txt
+dbt-core==1.10.6
+dbt-postgres==1.9.0

@@ -1,0 +1,31 @@
+# dbt project for the weather ELT pipeline.
+#
+# dbt turns the raw API responses in raw.weather_responses into staging
+# models (step 11) and marts (steps 13-15), all as SQL run inside the
+# warehouse. Connection details are in profiles.yml, next to this file.
+
+name: weather_elt
+version: "1.0.0"
+# Must match the top-level key in profiles.yml.
+profile: weather
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+clean-targets: ["target", "dbt_packages"]
+
+flags:
+  send_anonymous_usage_stats: false
+
+models:
+  weather_elt:
+    # Staging: one cleaned, typed model per source table. Views are cheap
+    # (no copy of the data) and always show the latest raw rows.
+    staging:
+      +schema: staging
+      +materialized: view
+    # Marts: facts and dimensions that people query. Tables, so queries
+    # do not re-run the whole transformation every time.
+    marts:
+      +schema: marts
+      +materialized: table

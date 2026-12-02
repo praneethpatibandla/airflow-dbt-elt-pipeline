@@ -1,0 +1,23 @@
+# How dbt connects to the warehouse. Read from DBT_PROFILES_DIR, which the
+# Airflow containers set to this folder.
+#
+# Every value comes from the same WAREHOUSE_* environment variables as the
+# Python loader (src/weather_elt/config.py), with the same defaults: on the
+# laptop that is the Docker warehouse at localhost:5433; inside the
+# containers docker-compose.yml sets WAREHOUSE_HOST=warehouse and port 5432.
+# No password is written here: it comes from the environment (.env).
+
+weather:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('WAREHOUSE_HOST', 'localhost') }}"
+      port: "{{ env_var('WAREHOUSE_PORT', '5433') | int }}"
+      dbname: "{{ env_var('WAREHOUSE_DB', 'weather') }}"
+      user: "{{ env_var('WAREHOUSE_USER', 'weather') }}"
+      password: "{{ env_var('WAREHOUSE_PASSWORD', 'weather') }}"
+      # Default schema for anything without its own +schema config.
+      schema: analytics
+      threads: 4
+      connect_timeout: 10

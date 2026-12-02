@@ -546,3 +546,81 @@ docker compose exec warehouse psql -U weather -d weather -c "
 # run a single task without the scheduler, handy when debugging:
 docker compose exec airflow-scheduler airflow tasks test weather_elt_daily extract 2026-12-01
 ```
+
+## 09. dbt project and connection profile, run inside the Airflow container
+
+**What:** dbt is now part of the stack.
+
+- `Dockerfile` builds the Airflow image used by every Airflow service:
+  the official `apache/airflow:3.0.6` image plus `dbt-core` and
+  `dbt-postgres` (pinned in `requirements-dbt.txt`), installed in a
+  separate virtual environment at `/opt/dbt-venv` and added to the *end*
+  of `PATH`. `.dockerignore` keeps everything except that requirements
+  file out of the build.
+- `docker-compose.yml` builds that image (`build: .`), mounts `./dbt` at
+  `/opt/airflow/dbt`, and sets `DBT_PROJECT_DIR` and `DBT_PROFILES_DIR` to
+  it, so `dbt` works from any directory in the containers.
+- `dbt/dbt_project.yml` names the project `weather_elt`, uses the
+  `weather` profile, and sets defaults by folder: `models/staging/` as
+  views in the `staging` schema, `models/marts/` as tables in the `marts`
+  schema. Both folders are empty until steps 11 and 13.
+- `dbt/profiles.yml` builds the Postgres connection from the same
+  `WAREHOUSE_*` variables and defaults as `src/weather_elt/config.py`.
+- `dbt/macros/generate_schema_name.sql` makes `+schema: staging` create a
+  schema called `staging` (dbt's default would be `analytics_staging`).
+- `tests/test_dbt_project.py` checks the wiring statically: the profile
+  name matches, every connection value comes from `env_var()`, every
+  variable the profile reads is set in the containers, and the dbt folder
+  is mounted where `DBT_PROFILES_DIR` points.
+
+**Why:**
+- **Where should dbt run?** Airflow will call dbt after the load
+  (step 12), so dbt must be installed where Airflow tasks run. The
+  options are: in the Airflow image (simple, chosen here), in its own
+  container started per run (the `DockerOperator` / `KubernetesPodOperator`
+  approach, which isolates better and is common in production), or in dbt
+  Cloud. For one laptop the first is enough, and it is easy to move to a
+  separate container later because the DAG only runs a shell command.
+- **A separate virtual environment.** Airflow and dbt are both large
+  Python applications with strict version pins on shared libraries
+  (Jinja, protobuf, and others). Installing both into one environment is
+  a well-known source of "pip resolved, but Airflow no longer starts".
+  Two environments in one image avoid that; the DAG runs `dbt` as a
+  command, so it never imports dbt into Airflow's Python. Putting the
+  venv at the end of `PATH` means `dbt` is found while `python` and `pip`
+  still mean Airflow's interpreter.
+- **One source of connection settings.** The profile reads the same
+  variables as the loader, with the same defaults, so the laptop and the
+  containers need no separate dbt configuration, and the password lives
+  only in `.env` (twelve-factor config again, as in step 03). Committing
+  `profiles.yml` is fine *because* it contains no secrets; many teams keep
+  it out of git precisely because theirs do.
+- **Staging as views, marts as tables.** Staging models are thin
+  cleaning layers over one source table; a view costs no storage and
+  always reflects the latest raw rows. Marts are what people query
+  repeatedly, so they are materialised as tables (and step 14 makes the
+  fact table incremental). Setting this per folder in `dbt_project.yml`
+  means individual models do not repeat it.
+- **Schemas by layer.** `raw` (written by the loader), `staging` and
+  `marts` (written by dbt) separate the layers, much like bronze, silver
+  and gold in a lakehouse. Permissions can be granted per schema later:
+  analysts read `marts`, only the pipeline writes `raw`. The schema macro
+  override is a common dbt pattern; the default prefix exists for shared
+  development databases, which this project does not have.
+- **Static tests for configuration.** Most broken pipelines are broken
+  wiring, not broken logic: a variable set in one file and not another, a
+  path mounted somewhere the tool does not look. Cheap tests that read the
+  config files catch those in CI without starting any containers.
+
+**Try it:**
+```bash
+pytest -q tests/test_dbt_project.py
+docker compose up -d --build          # first build installs dbt: a few minutes
+docker compose exec airflow-scheduler dbt --version
+docker compose exec airflow-scheduler dbt debug
+# ... Connection test: [OK connection ok]  ... All checks passed!
+docker compose exec airflow-scheduler which python dbt
+# python is Airflow's interpreter; dbt is /opt/dbt-venv/bin/dbt
+```
+`dbt debug` may warn that the `staging` and `marts` config paths match no
+models yet; that warning goes away in step 11.

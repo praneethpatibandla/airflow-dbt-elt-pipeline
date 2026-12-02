@@ -17,7 +17,7 @@ was added and why.
 - [x] 08. First Airflow DAG: extract then load, once a day
 
 ## Phase 3 - dbt staging
-- [ ] 09. dbt project and connection profile, run inside the Airflow container
+- [x] 09. dbt project and connection profile, run inside the Airflow container
 - [ ] 10. dbt sources with freshness checks on the raw tables
 - [ ] 11. Staging models: flatten the JSON into typed hourly rows
 - [ ] 12. Run dbt from the DAG after the load (build, then test)

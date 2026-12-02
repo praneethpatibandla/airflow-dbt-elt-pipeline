@@ -1,0 +1,5 @@
+# The image only needs requirements-dbt.txt. Everything else (code, DAGs,
+# the dbt project) is mounted at run time, so leaving it out of the build
+# context keeps builds fast and keeps .env, data/ and logs/ out of the image.
+*
+!requirements-dbt.txt

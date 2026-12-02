@@ -8,14 +8,18 @@
 #   airflow-apiserver, airflow-scheduler, airflow-dag-processor
 #                   the long-running Airflow 3 components.
 #
-# Start:  docker compose up -d      UI: http://localhost:8080
+# Start:  docker compose up -d --build   UI: http://localhost:8080
 # Stop:   docker compose down       (add -v to also delete both databases)
 #
 # Values like ${WAREHOUSE_USER:-weather} are read from a .env file next to
 # this one (copy .env.example), falling back to the default after ":-".
 
 x-airflow-common: &airflow-common
-  image: apache/airflow:3.0.6
+  # The official apache/airflow:3.0.6 image plus dbt (see Dockerfile). Built
+  # once by `docker compose build` (or the first `up`) and shared by every
+  # Airflow service.
+  build: .
+  image: weather-elt-airflow:3.0.6-dbt
   # On Linux, files the containers write into ./logs and ./data are owned by
   # this user id. Set AIRFLOW_UID to your own id (`id -u`) in .env.
   user: "${AIRFLOW_UID:-50000}:0"
@@ -47,12 +51,17 @@ x-airflow-common: &airflow-common
     # Read by src/weather_elt/config.py. Empty means "use the built-in list".
     WEATHER_LOCATIONS: ${WEATHER_LOCATIONS:-}
     WEATHER_LANDING_DIR: /opt/airflow/data/landing
+    # dbt finds its project and profiles.yml in the mounted dbt/ folder, so
+    # `dbt debug` / `dbt build` work from any directory in the container.
+    DBT_PROJECT_DIR: /opt/airflow/dbt
+    DBT_PROFILES_DIR: /opt/airflow/dbt
   volumes:
     - ./dags:/opt/airflow/dags
     - ./src:/opt/airflow/src
     # DDL for the raw schema, applied by the loader (weather_elt.load).
     - ./sql:/opt/airflow/sql
     - ./data:/opt/airflow/data
+    - ./dbt:/opt/airflow/dbt
     - ./logs:/opt/airflow/logs
   depends_on: &airflow-depends-on
     airflow-db:
