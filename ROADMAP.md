@@ -14,7 +14,7 @@ was added and why.
 ## Phase 2 - Load
 - [x] 06. Raw schema in PostgreSQL and a loader that stores responses as JSONB with load metadata
 - [x] 07. Idempotent reruns: replace a location and date window in one transaction
-- [ ] 08. First Airflow DAG: extract then load, once a day
+- [x] 08. First Airflow DAG: extract then load, once a day
 
 ## Phase 3 - dbt staging
 - [ ] 09. dbt project and connection profile, run inside the Airflow container

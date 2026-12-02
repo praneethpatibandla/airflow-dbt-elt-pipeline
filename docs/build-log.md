@@ -477,3 +477,72 @@ docker compose exec warehouse psql -U weather -d weather -c "
   insert into raw.weather_responses select * from raw.weather_responses limit 1;"
 # ERROR: duplicate key value violates unique constraint "weather_responses_location_date_key"
 ```
+
+## 08. First Airflow DAG: extract then load, once a day
+
+**What:** Added the first DAG, `dags/weather_elt_daily.py`, with two tasks,
+`extract >> load`, scheduled every day at 06:00 UTC. The tasks call two
+new functions in `src/weather_elt/pipeline.py`:
+
+- `run_extract()` builds the settings, runs the extract and *returns the
+  date window it used*, e.g. `{"start_date": "2026-11-30", "end_date":
+  "2026-11-30"}`.
+- `run_load(window)` builds the same settings but with the dates fixed to
+  that window, connects to the warehouse and runs the load. The connection
+  is always closed, also when the load fails.
+
+The DAG is written with the TaskFlow API (`@dag`, `@task` from
+`airflow.sdk`, the Airflow 3 import path). `load(extract())` passes the
+window from one task to the next and also sets the order. New tests:
+`tests/test_pipeline.py` runs both entry points with the fake API client
+and fake database from earlier steps; `tests/test_dags.py` checks the DAG
+file's top-level imports by reading it, and loads it with Airflow's
+`DagBag` when Airflow is installed (skipped otherwise).
+
+**Why:**
+- **The orchestrator orchestrates.** The DAG says *what* runs, *when* and
+  *in which order*; it contains no extract or load logic. That logic is
+  in `src/`, where it is unit tested without Airflow, and could be run by
+  any other scheduler (cron, Azure Data Factory, a Databricks job)
+  unchanged. Interviewers often ask "where does your business logic live?"
+  and "how do you test a DAG?": this split is the usual answer.
+- **Keep DAG files cheap to parse.** The DAG processor re-imports every
+  file in `dags/` every few seconds to notice changes. Imports at the top
+  of the file run every time, so the pipeline code (which pulls in
+  `requests` and `psycopg2`) is imported *inside* the tasks, where it only
+  runs when a task actually executes. A test enforces this.
+- **Both tasks must agree on the window.** If the load worked out
+  "yesterday" by itself, a load retried after midnight would look for a
+  different day than the extract fetched. The extract decides once and
+  hands the window to the load through **XCom** (Airflow's way of passing
+  *small* values between tasks; it is stored in the metadata database, so
+  it should be a few strings, never the data itself, which travels via
+  the landing files). Step 18 goes one step further and derives the
+  window from the run's *data interval*, so every run, including
+  backfills of old days, knows exactly which day it is responsible for.
+- **Two tasks, not one.** Extract and load fail for different reasons
+  (the API is down vs the warehouse is down) and are retried separately.
+  If the load fails, a retry re-reads the landing files instead of
+  calling the API again. Because both steps are idempotent (steps 05 and
+  07), re-running either one is always safe.
+- **Schedule choices.** A cron schedule at 06:00 UTC gives the source a
+  few hours to finish yesterday's data. `catchup=False` stops Airflow from
+  creating a run for every day since `start_date` the first time the DAG
+  is switched on; that is introduced deliberately in step 18.
+  `max_active_runs=1` prevents two runs from loading at the same time.
+  DAGs start paused (`DAGS_ARE_PAUSED_AT_CREATION` in the compose file),
+  so nothing calls the API until you switch the DAG on.
+
+**Try it:**
+```bash
+pytest -q tests/test_pipeline.py tests/test_dags.py
+docker compose up -d
+docker compose exec airflow-scheduler airflow dags list-import-errors   # should be empty
+docker compose exec airflow-scheduler airflow dags unpause weather_elt_daily
+docker compose exec airflow-scheduler airflow dags trigger weather_elt_daily
+# watch it in the UI: http://localhost:8080 -> weather_elt_daily -> Graph
+docker compose exec warehouse psql -U weather -d weather -c "
+  select location_name, weather_date, loaded_at from raw.weather_responses order by 2 desc, 1;"
+# run a single task without the scheduler, handy when debugging:
+docker compose exec airflow-scheduler airflow tasks test weather_elt_daily extract 2026-12-01
+```

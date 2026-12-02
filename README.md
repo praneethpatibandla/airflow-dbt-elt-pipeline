@@ -154,6 +154,27 @@ WEATHER_START_DATE=2026-11-20 WEATHER_END_DATE=2026-11-22 \
   PYTHONPATH=src python -m weather_elt.load                  # reload a window
 ```
 
+## Run it with Airflow
+
+The DAG [`dags/weather_elt_daily.py`](dags/weather_elt_daily.py) runs the
+extract and then the load every day at 06:00 UTC, for yesterday (UTC).
+
+```bash
+docker compose up -d
+docker compose exec airflow-scheduler airflow dags list            # weather_elt_daily
+docker compose exec airflow-scheduler airflow dags unpause weather_elt_daily
+docker compose exec airflow-scheduler airflow dags trigger weather_elt_daily
+```
+
+Or open http://localhost:8080, switch the DAG on, and press the trigger
+button. New DAGs start paused, so nothing runs until you switch them on.
+
+The extract task decides the date window and returns it; the load task
+receives that window, so both tasks always work on the same days, even if
+the load is retried after midnight. The task code lives in
+[`src/weather_elt/pipeline.py`](src/weather_elt/pipeline.py); the DAG file
+only wires it together.
+
 ## Run the tests
 
 ```bash
