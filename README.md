@@ -199,6 +199,17 @@ old and errors after 50 hours (the DAG loads once a day).
 ```bash
 docker compose exec airflow-scheduler dbt source freshness
 docker compose exec airflow-scheduler dbt test --select source:open_meteo
+```
+
+The staging model
+[`stg_weather_hourly`](dbt/models/staging/stg_weather_hourly.sql) flattens
+each day's JSON arrays into typed rows, one per location and hour (UTC),
+with units in the column names (`temperature_c`, `precipitation_mm`, ...):
+
+```bash
+docker compose exec airflow-scheduler dbt build --select stg_weather_hourly
+docker compose exec warehouse psql -U weather -d weather \
+  -c "select * from staging.stg_weather_hourly order by observed_at limit 5;"
 ``` To run dbt
 on the laptop instead (against `localhost:5433`):
 

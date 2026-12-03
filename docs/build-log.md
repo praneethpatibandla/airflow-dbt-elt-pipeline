@@ -696,3 +696,97 @@ docker compose exec airflow-scheduler dbt source freshness     # ERROR STALE
 # reload to put it back:
 docker compose exec airflow-scheduler python -m weather_elt.load
 ```
+
+## 11. Staging models: flatten the JSON into typed hourly rows
+
+**What:** Added the first dbt model, `dbt/models/staging/stg_weather_hourly.sql`,
+a view in the `staging` schema with **one row per location and hour**:
+
+| Column | Type | From |
+| --- | --- | --- |
+| `weather_hour_id` | text | `md5(location_name \|\| '\|' \|\| hour)`, surrogate key |
+| `location_name`, `weather_date`, `latitude`, `longitude` | as in raw | raw columns |
+| `observed_at` | timestamptz | `hourly.time[i]`, read as UTC |
+| `temperature_c`, `relative_humidity_pct`, `precipitation_mm`, `wind_speed_kmh` | double precision | `hourly.<variable>[i]` |
+| `weather_code` | integer | `hourly.weather_code[i]` |
+| `extracted_at`, `loaded_at`, `load_id` | as in raw | lineage |
+
+How it flattens: `jsonb_array_elements_text(response -> 'hourly' -> 'time')
+with ordinality` turns the 24 timestamps of each raw row into 24 rows and
+numbers them 1..24. That number (minus one, since JSON arrays start at 0)
+picks the matching value out of every other array:
+`(hourly -> 'temperature_2m' ->> idx)::double precision`.
+
+`_open_meteo__models.yml` documents every column and adds `unique` and
+`not_null` tests on `weather_hour_id`, plus `not_null` on the location,
+hour and date. `tests/test_dbt_staging.py` checks (without dbt) that the
+model reads the raw table through `source()`, that it flattens exactly the
+variables in `HOURLY_VARIABLES` (`open_meteo.py`), and that every
+documented column appears in the SQL.
+
+I ran the model's SQL (with `source()` replaced by the table name) on a
+local PostgreSQL 16 against three sample location-days: 72 rows, 72
+distinct keys, a JSON `null` became SQL `NULL`, and a `weather_code` sent
+as `61.0` became the integer `61`. dbt itself was not run.
+
+**Why:**
+- **What staging is for.** A staging model does the boring, mechanical
+  cleanup of one source, once: unnest, rename, cast, add units to names.
+  It contains *no business logic* (no daily averages, no joins between
+  sources); that belongs in marts (steps 13-15). Every later model reads
+  `stg_weather_hourly` instead of the JSON, so the JSON paths and casts
+  live in exactly one place. It is the "silver" layer of a lakehouse,
+  written in SQL.
+- **Parallel arrays need the position, not just the values.** Open-Meteo
+  returns columns, not rows: one array per variable, all the same length.
+  The value at position *i* in every array belongs to the time at position
+  *i*. `WITH ORDINALITY` is the PostgreSQL way of keeping that position
+  when unnesting. Unnesting each array separately and joining them would
+  need a key the arrays do not have. (In Spark the same job is done by
+  `arrays_zip` + `explode`, or `posexplode`.)
+- **Cast once, at the edge.** JSON has no dates or integers, only strings
+  and numbers. Casting in staging means every downstream model gets real
+  types: `observed_at` sorts and truncates as a timestamp, temperatures
+  can be averaged, and a value that cannot be cast fails here, loudly,
+  instead of in a dashboard. The extractor already validated the
+  response shape (step 04), so these casts should never fail in practice.
+- **Time zones are explicit.** Open-Meteo writes UTC times *without* an
+  offset (`2026-11-27T05:00`). Casting that straight to `timestamptz`
+  would read it in the database session's time zone, so a laptop set to
+  Los Angeles would shift every hour by 8. `::timestamp at time zone 'UTC'`
+  says what the text means. The same care applies when reading it back:
+  `observed_at::date` depends on the session time zone, while
+  `(observed_at at time zone 'UTC')::date` always equals `weather_date`.
+- **Nulls are data, not errors.** A `null` in an array is a missing
+  measurement for that hour. `->>` turns it into SQL `NULL`, so `avg()`
+  skips it, instead of a fake `0` that would drag averages down.
+- **Units in column names.** `temperature_c`, `wind_speed_kmh`: the units
+  are Open-Meteo's defaults, and putting them in the name means nobody has
+  to look up whether wind speed is in km/h or m/s.
+- **A surrogate key.** The natural key is `(location_name, observed_at)`.
+  A single-column hash of it is easier to test (`unique`) and to join on,
+  and it is the usual pattern for facts (step 14). dbt_utils has a
+  `generate_surrogate_key` macro for this; plain `md5()` avoids adding a
+  package for one line.
+- **A view, not a table.** Unnesting a few thousand rows is cheap, so
+  storing a copy would only add a step that can be stale. If the raw
+  table grew to millions of rows, the fact model (step 14, incremental)
+  is where the cost would be managed, not here.
+
+**Try it:**
+```bash
+pytest -q tests/test_dbt_staging.py
+docker compose up -d --build
+# make sure there is raw data (trigger the DAG, or run extract + load by hand)
+docker compose exec airflow-scheduler dbt build --select stg_weather_hourly
+# ... OK created sql view model staging.stg_weather_hourly
+# ... PASS unique_stg_weather_hourly_weather_hour_id
+docker compose exec warehouse psql -U weather -d weather -c "
+  select location_name, observed_at, temperature_c, precipitation_mm, weather_code
+  from staging.stg_weather_hourly
+  where location_name = 'portland' order by observed_at limit 6;"
+docker compose exec warehouse psql -U weather -d weather -c "
+  select location_name, weather_date, count(*) as hours
+  from staging.stg_weather_hourly group by 1, 2 order by 2, 1;"   # 24 per location-day
+docker compose exec airflow-scheduler dbt show --select stg_weather_hourly --limit 5
+```

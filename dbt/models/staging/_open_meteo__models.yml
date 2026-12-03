@@ -1,0 +1,49 @@
+# Documentation and basic tests for the staging models.
+# More tests (relationships, accepted values, singular tests) come in step 16.
+
+version: 2
+
+models:
+  - name: stg_weather_hourly
+    description: >
+      Hourly weather, one row per location and hour (UTC), flattened from
+      the JSON arrays in raw.weather_responses and cast to SQL types.
+      A view: no copy of the data, always reflects the latest raw rows.
+    columns:
+      - name: weather_hour_id
+        description: Surrogate key, md5 of location_name and the hour.
+        data_tests:
+          - unique
+          - not_null
+      - name: location_name
+        description: Location slug, e.g. portland.
+        data_tests:
+          - not_null
+      - name: observed_at
+        description: Start of the hour, as a UTC timestamp (timestamptz).
+        data_tests:
+          - not_null
+      - name: weather_date
+        description: The UTC day of the raw row this hour came from.
+        data_tests:
+          - not_null
+      - name: latitude
+        description: Latitude that was requested, in degrees.
+      - name: longitude
+        description: Longitude that was requested, in degrees.
+      - name: temperature_c
+        description: Air temperature at 2 m, in degrees Celsius. NULL for a gap in the source.
+      - name: relative_humidity_pct
+        description: Relative humidity at 2 m, in percent.
+      - name: precipitation_mm
+        description: Total precipitation (rain, showers, snow) in the hour, in mm.
+      - name: wind_speed_kmh
+        description: Wind speed at 10 m, in km/h.
+      - name: weather_code
+        description: WMO weather interpretation code (0 = clear sky, 61 = slight rain, ...).
+      - name: extracted_at
+        description: When the API was called.
+      - name: loaded_at
+        description: When the raw row was loaded.
+      - name: load_id
+        description: Id of the loader run that produced the raw row.
