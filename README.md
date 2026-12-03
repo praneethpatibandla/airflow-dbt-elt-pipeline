@@ -189,7 +189,17 @@ docker compose exec airflow-scheduler dbt debug     # "All checks passed!"
 docker compose exec airflow-scheduler dbt build     # run models and tests
 ```
 
-Models go to the `staging` and `marts` schemas of the warehouse. To run dbt
+Models go to the `staging` and `marts` schemas of the warehouse.
+
+The raw table is declared as a dbt source
+([`_open_meteo__sources.yml`](dbt/models/staging/_open_meteo__sources.yml)),
+with a freshness check: it warns when the newest load is more than 26 hours
+old and errors after 50 hours (the DAG loads once a day).
+
+```bash
+docker compose exec airflow-scheduler dbt source freshness
+docker compose exec airflow-scheduler dbt test --select source:open_meteo
+``` To run dbt
 on the laptop instead (against `localhost:5433`):
 
 ```bash

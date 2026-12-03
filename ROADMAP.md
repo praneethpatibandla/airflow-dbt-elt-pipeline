@@ -18,7 +18,7 @@ was added and why.
 
 ## Phase 3 - dbt staging
 - [x] 09. dbt project and connection profile, run inside the Airflow container
-- [ ] 10. dbt sources with freshness checks on the raw tables
+- [x] 10. dbt sources with freshness checks on the raw tables
 - [ ] 11. Staging models: flatten the JSON into typed hourly rows
 - [ ] 12. Run dbt from the DAG after the load (build, then test)
 

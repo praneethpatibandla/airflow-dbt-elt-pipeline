@@ -624,3 +624,75 @@ docker compose exec airflow-scheduler which python dbt
 ```
 `dbt debug` may warn that the `staging` and `marts` config paths match no
 models yet; that warning goes away in step 11.
+
+## 10. dbt sources with freshness checks on the raw tables
+
+**What:** Declared the raw table as a dbt **source** in
+`dbt/models/staging/_open_meteo__sources.yml`: source `open_meteo`, schema
+`raw`, table `weather_responses`, with a description of every column.
+
+- **Freshness:** `loaded_at_field: loaded_at`, warn after 26 hours, error
+  after 50 hours. `dbt source freshness` runs
+  `select max(loaded_at) ... from raw.weather_responses` and compares it with
+  the current time.
+- **Source tests:** `not_null` on the key columns (`location_name`,
+  `weather_date`), the coordinates, the `response` payload and `loaded_at`.
+- `tests/test_dbt_sources.py` (no dbt needed) checks that the source
+  points at the same table the loader writes (`load.RAW_TABLE`), that its
+  column list matches `sql/raw_schema.sql` exactly, and that the freshness
+  thresholds make sense for a daily DAG.
+
+Freshness and `loaded_at_field` sit under `config:`, which is where
+dbt 1.10 expects them (top-level is the older spelling). The empty
+`staging/.gitkeep` is gone now the folder has a file.
+
+**Why:**
+- **`source()` instead of a table name.** Models will read
+  `{{ source('open_meteo', 'weather_responses') }}`, not `raw.weather_responses`.
+  dbt then knows where the data comes from: the lineage graph in
+  `dbt docs` starts at the raw table, `dbt build --select source:open_meteo+`
+  builds everything downstream of it, and if the raw schema is ever renamed
+  it changes in one file.
+- **Freshness answers "is the pipeline still running?"** The most common
+  silent failure in batch pipelines is not a crash but *nothing*: the DAG
+  was paused, the scheduler died, the API key expired, and dashboards keep
+  showing last week's numbers without any error. A freshness check turns
+  "no new data" into a failing check. Here it measures `loaded_at` (when
+  the loader inserted the row), so it tracks the pipeline itself. The
+  other question, "is the *data* recent?", would look at `weather_date`;
+  that is a business check and comes with the tests in step 16.
+- **Choosing thresholds.** The DAG runs every 24 hours, so the newest
+  `loaded_at` is normally under 24 hours old. A warning at 26 hours allows
+  for one slow or retried run; an error at 50 hours means at least one
+  whole daily load is missing. Thresholds tighter than the schedule would
+  fail every day; much looser ones would notice an outage days late. An
+  empty table has no `max(loaded_at)` at all, which dbt also reports as a
+  failure.
+- **Test the raw data, not only the models.** A `not_null` test on the
+  source catches a loader bug at the boundary, before it turns into odd
+  results in a mart. These tests are cheap because the table is small and
+  `location_name, weather_date` are indexed.
+- **Two definitions of one table, kept in sync by a test.** The DDL is
+  what PostgreSQL enforces; the source YAML is what dbt and its docs
+  believe. If a column were added to one and not the other, the docs would
+  lie and a model might reference a column that does not exist. A plain
+  pytest that compares the two catches that in CI.
+
+**Try it:**
+```bash
+pytest -q tests/test_dbt_sources.py
+docker compose up -d --build
+docker compose exec airflow-scheduler airflow dags trigger weather_elt_daily   # or run extract + load by hand
+docker compose exec airflow-scheduler dbt source freshness
+# ... PASS freshness of open_meteo.weather_responses
+docker compose exec airflow-scheduler dbt test --select source:open_meteo
+# ... not_null_open_meteo_weather_responses_location_name ... PASS
+```
+To see a freshness failure, make the newest row look old:
+```bash
+docker compose exec warehouse psql -U weather -d weather \
+  -c "update raw.weather_responses set loaded_at = loaded_at - interval '3 days';"
+docker compose exec airflow-scheduler dbt source freshness     # ERROR STALE
+# reload to put it back:
+docker compose exec airflow-scheduler python -m weather_elt.load
+```

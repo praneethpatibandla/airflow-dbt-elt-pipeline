@@ -1,0 +1,75 @@
+# Sources: the tables dbt reads but does not build.
+#
+# raw.weather_responses is written by the Python loader
+# (src/weather_elt/load.py, DDL in sql/raw_schema.sql). Declaring it here
+# lets models select from it with {{ source('open_meteo', 'weather_responses') }}
+# instead of a hard-coded table name, which gives dbt:
+#   - lineage: the docs graph starts at the raw table, not at the first model;
+#   - freshness: `dbt source freshness` checks the loader is still running;
+#   - tests on the raw data itself, before any model is built on top of it.
+#
+# The column list must match sql/raw_schema.sql; tests/test_dbt_sources.py
+# checks that.
+
+version: 2
+
+sources:
+  - name: open_meteo
+    description: >
+      Hourly weather from the Open-Meteo forecast API, loaded by the Python
+      extract and load steps exactly as the API returned it.
+    schema: raw
+    config:
+      # When was the newest row loaded? The loader sets loaded_at to now()
+      # (see load.py), so this measures whether the *pipeline* is alive.
+      loaded_at_field: loaded_at
+      # The DAG loads once a day at 06:00 UTC. 26 hours allows for one slow
+      # run; 50 hours means at least one whole daily load is missing.
+      freshness:
+        warn_after: {count: 26, period: hour}
+        error_after: {count: 50, period: hour}
+
+    tables:
+      - name: weather_responses
+        description: >
+          One row per location and day: the untouched API response as JSONB
+          plus load metadata. Unique on (location_name, weather_date),
+          enforced by a unique index in the database.
+        columns:
+          - name: location_name
+            description: Location slug from WEATHER_LOCATIONS, e.g. portland.
+            data_tests:
+              - not_null
+          - name: latitude
+            description: Latitude that was requested, in degrees.
+            data_tests:
+              - not_null
+          - name: longitude
+            description: Longitude that was requested, in degrees.
+            data_tests:
+              - not_null
+          - name: weather_date
+            description: The UTC day the response covers (24 hourly values).
+            data_tests:
+              - not_null
+          - name: response
+            description: >
+              The Open-Meteo JSON response. Hourly values are parallel arrays
+              under response -> 'hourly' (time, temperature_2m, ...), with
+              units under response -> 'hourly_units'.
+            data_tests:
+              - not_null
+          - name: source_url
+            description: API endpoint that was called.
+          - name: source_params
+            description: Query parameters of the request, as JSON.
+          - name: extracted_at
+            description: When the API was called (UTC).
+          - name: loaded_at
+            description: When the row was inserted. Used for freshness.
+            data_tests:
+              - not_null
+          - name: load_id
+            description: Id of the loader run that inserted the row.
+          - name: source_file
+            description: Landing file the row came from, relative to the landing folder.
