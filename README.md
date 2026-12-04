@@ -158,7 +158,7 @@ WEATHER_START_DATE=2026-11-20 WEATHER_END_DATE=2026-11-22 \
 ## Run it with Airflow
 
 The DAG [`dags/weather_elt_daily.py`](dags/weather_elt_daily.py) runs the
-extract and then the load every day at 06:00 UTC, for yesterday (UTC).
+extract, the load and then dbt every day at 06:00 UTC, for yesterday (UTC).
 
 ```bash
 docker compose up -d
@@ -170,10 +170,17 @@ docker compose exec airflow-scheduler airflow dags trigger weather_elt_daily
 Or open http://localhost:8080, switch the DAG on, and press the trigger
 button. New DAGs start paused, so nothing runs until you switch them on.
 
+Each run has three tasks: `extract >> load >> dbt_build`. The last one runs
+`dbt build`, which builds every dbt model (see below) and runs its tests in
+dependency order; a failed model or test fails the task, so a red run in the
+UI means the data in the marts should not be trusted yet. The dbt output is
+in that task's log.
+
 The extract task decides the date window and returns it; the load task
 receives that window, so both tasks always work on the same days, even if
 the load is retried after midnight. The task code lives in
-[`src/weather_elt/pipeline.py`](src/weather_elt/pipeline.py); the DAG file
+[`src/weather_elt/pipeline.py`](src/weather_elt/pipeline.py) and
+[`src/weather_elt/transform.py`](src/weather_elt/transform.py); the DAG file
 only wires it together.
 
 ## Transform with dbt
@@ -210,8 +217,9 @@ with units in the column names (`temperature_c`, `precipitation_mm`, ...):
 docker compose exec airflow-scheduler dbt build --select stg_weather_hourly
 docker compose exec warehouse psql -U weather -d weather \
   -c "select * from staging.stg_weather_hourly order by observed_at limit 5;"
-``` To run dbt
-on the laptop instead (against `localhost:5433`):
+```
+
+To run dbt on the laptop instead (against `localhost:5433`):
 
 ```bash
 python -m venv .venv-dbt && .venv-dbt/bin/pip install -r requirements-dbt.txt

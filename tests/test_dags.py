@@ -41,7 +41,7 @@ def test_dag_file_keeps_heavy_imports_inside_tasks():
     assert imports <= ALLOWED_TOP_LEVEL, f"move into a task: {sorted(imports - ALLOWED_TOP_LEVEL)}"
 
 
-def test_dag_loads_with_extract_then_load():
+def test_dag_loads_with_extract_then_load_then_dbt():
     pytest.importorskip("airflow")
     from airflow.models import DagBag
 
@@ -50,6 +50,7 @@ def test_dag_loads_with_extract_then_load():
 
     dag = bag.get_dag("weather_elt_daily")
     assert dag is not None
-    assert set(dag.task_ids) == {"extract", "load"}
+    assert set(dag.task_ids) == {"extract", "load", "dbt_build"}
     assert dag.get_task("load").upstream_task_ids == {"extract"}
+    assert dag.get_task("dbt_build").upstream_task_ids == {"load"}
     assert dag.catchup is False

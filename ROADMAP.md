@@ -20,7 +20,7 @@ was added and why.
 - [x] 09. dbt project and connection profile, run inside the Airflow container
 - [x] 10. dbt sources with freshness checks on the raw tables
 - [x] 11. Staging models: flatten the JSON into typed hourly rows
-- [ ] 12. Run dbt from the DAG after the load (build, then test)
+- [x] 12. Run dbt from the DAG after the load (build, then test)
 
 ## Phase 4 - Marts
 - [ ] 13. Dimensions: dim_location and dim_date

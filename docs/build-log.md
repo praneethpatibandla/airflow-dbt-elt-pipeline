@@ -790,3 +790,89 @@ docker compose exec warehouse psql -U weather -d weather -c "
   from staging.stg_weather_hourly group by 1, 2 order by 2, 1;"   # 24 per location-day
 docker compose exec airflow-scheduler dbt show --select stg_weather_hourly --limit 5
 ```
+
+## 12. Run dbt from the DAG after the load (build, then test)
+
+**What:** The daily DAG now has a third task: `extract >> load >> dbt_build`.
+
+- `src/weather_elt/transform.py` builds the dbt command
+  (`dbt build --project-dir /opt/airflow/dbt --profiles-dir /opt/airflow/dbt`,
+  from `DBT_PROJECT_DIR` / `DBT_PROFILES_DIR`, defaulting to the repo's
+  `dbt/` folder on the laptop), runs it as a subprocess, copies every line
+  of dbt's output into the Airflow task log, and raises `DbtError` when dbt
+  exits with a non-zero code. It can also be run by hand:
+  `python -m weather_elt.transform`.
+- `dags/weather_elt_daily.py` adds a `dbt_build` task that calls it, after
+  `load`.
+- `tests/test_transform.py` checks the command line and the failure
+  handling with a fake `Popen` (dbt is never started).
+  `tests/test_dags.py` now expects the three tasks in that order (that test
+  runs only where Airflow is installed: in the image, and in CI from step 20).
+- Fixed a broken code block at the end of the README's dbt section.
+
+dbt, Airflow and Docker were not run while making this step; the Python
+wrapper is covered by the unit tests.
+
+**Why:**
+- **`dbt build` instead of `dbt run` + `dbt test`.** `run` then `test` builds
+  *everything* first and checks afterwards, so a broken source still
+  reaches the marts before any test complains. `build` walks the graph in
+  order (source tests, then the staging model and its tests, then the
+  marts and theirs) and **skips everything downstream of a failure**. Bad
+  data stops at the first layer that notices it. That is the "build, then
+  test" of this step, done per model rather than per project.
+- **One task for all of dbt, not one per model.** Packages such as Astronomer
+  Cosmos turn every dbt model into its own Airflow task, which is nice for
+  large projects (retry one model, see each in the UI). This project has a
+  handful of models, so a single task keeps the DAG easy to read, and dbt
+  already knows the order. It is a reasonable thing to mention as the
+  "what would you change at scale" answer.
+- **dbt as a command, not a Python import.** dbt lives in its own virtual
+  environment in the image (step 09) so its pinned packages cannot clash
+  with Airflow's. A subprocess is the natural way to call it from there;
+  `subprocess.Popen` with the output piped back means the dbt log is
+  readable in the Airflow UI, line by line, as it runs.
+- **The exit code is the contract.** dbt exits with 0 when everything
+  passed, 1 when a model or test failed, 2 when it could not run at all
+  (bad profile, warehouse down). Turning any non-zero code into an
+  exception is what makes the Airflow task red, the run red, and (from
+  step 19) an alert go out. A wrapper that only logged the error would
+  let a broken pipeline look green.
+- **No colors in logs.** dbt prints ANSI color codes by default, which show
+  up as `[0m[32m` noise in the Airflow log viewer; `DBT_USE_COLORS=false`
+  in the child's environment turns them off.
+- **Ordering without data.** `load` returns a row count that `dbt_build`
+  does not need, so the dependency is set with `>>` instead of passing a
+  value. dbt reads whatever is in the raw table, which is why the load
+  must be idempotent (step 07): a retried load and a re-run dbt build give
+  the same result.
+
+**Try it:**
+```bash
+pytest -q tests/test_transform.py tests/test_dags.py
+docker compose up -d --build
+docker compose exec airflow-scheduler airflow dags unpause weather_elt_daily
+docker compose exec airflow-scheduler airflow dags trigger weather_elt_daily
+docker compose exec airflow-scheduler airflow tasks states-for-dag-run weather_elt_daily <run_id>
+# extract, load, dbt_build ... success
+# or open http://localhost:8080 -> weather_elt_daily -> the run -> dbt_build -> Logs
+```
+Run only the transform step, as the task does:
+```bash
+docker compose exec airflow-scheduler python -m weather_elt.transform
+# ... dbt | Completed successfully
+```
+To see the task fail, break a test on purpose: blank out the first
+timestamp of yesterday's responses, so `stg_weather_hourly` gets an hour with
+no `observed_at`:
+```bash
+docker compose exec warehouse psql -U weather -d weather -c "
+  update raw.weather_responses
+  set response = jsonb_set(response, '{hourly,time,0}', 'null')
+  where weather_date = current_date - 1;"
+docker compose exec airflow-scheduler python -m weather_elt.transform
+# ... FAIL 5 not_null_stg_weather_hourly_observed_at
+# ... DbtError: dbt build failed with exit code 1
+# put the data back: the load replaces yesterday's rows from the landing files
+docker compose exec airflow-scheduler python -m weather_elt.load
+```
