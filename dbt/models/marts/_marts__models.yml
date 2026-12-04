@@ -1,0 +1,81 @@
+# Documentation and key tests for the marts.
+# Relationship and accepted-values tests come in step 16.
+
+version: 2
+
+models:
+  - name: dim_location
+    description: >
+      One row per location the pipeline has loaded. Coordinates come from
+      the latest load; city, country and time zone from the seed
+      seeds/locations.csv (NULL country and time zone for a location that
+      is not in the seed yet).
+    columns:
+      - name: location_key
+        description: Surrogate key, md5 of location_name.
+        data_tests:
+          - unique
+          - not_null
+      - name: location_name
+        description: Location slug, e.g. portland (the natural key).
+        data_tests:
+          - unique
+          - not_null
+      - name: city
+        description: Display name, from the seed or made from the slug (new_york -> New York).
+        data_tests:
+          - not_null
+      - name: country_code
+        description: ISO 3166-1 alpha-2 country code, e.g. US.
+      - name: timezone
+        description: IANA time zone name, e.g. America/Los_Angeles.
+      - name: latitude
+        description: Latitude used in the most recent load, in degrees.
+      - name: longitude
+        description: Longitude used in the most recent load, in degrees.
+      - name: first_weather_date
+        description: Earliest UTC day loaded for this location.
+      - name: last_weather_date
+        description: Latest UTC day loaded for this location.
+      - name: days_loaded
+        description: Number of distinct days loaded (less than the date range if days are missing).
+
+  - name: dim_date
+    description: >
+      Calendar of every day from var dim_date_start to var dim_date_end
+      (dbt_project.yml), generated in SQL. Join facts on date_day or date_key.
+    columns:
+      - name: date_key
+        description: The day as an integer, YYYYMMDD (20261203).
+        data_tests:
+          - unique
+          - not_null
+      - name: date_day
+        description: The day, as a date.
+        data_tests:
+          - unique
+          - not_null
+      - name: year
+        description: Calendar year.
+      - name: quarter
+        description: Quarter of the year, 1-4.
+      - name: month
+        description: Month number, 1-12.
+      - name: month_name
+        description: Month name, e.g. December.
+      - name: day_of_month
+        description: Day of the month, 1-31.
+      - name: day_of_year
+        description: Day of the year, 1-366.
+      - name: iso_year
+        description: ISO 8601 year the iso_week belongs to (2024-12-30 is in 2025).
+      - name: iso_week
+        description: ISO 8601 week number, 1-53 (weeks start on Monday).
+      - name: day_of_week
+        description: ISO day of week, 1 = Monday ... 7 = Sunday.
+      - name: day_name
+        description: Day name, e.g. Thursday.
+      - name: is_weekend
+        description: True on Saturday and Sunday.
+      - name: month_start_date
+        description: First day of the month, handy for monthly grouping.

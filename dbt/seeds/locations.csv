@@ -1,0 +1,6 @@
+location_name,city,country_code,timezone
+portland,Portland,US,America/Los_Angeles
+seattle,Seattle,US,America/Los_Angeles
+new_york,New York,US,America/New_York
+london,London,GB,Europe/London
+hyderabad,Hyderabad,IN,Asia/Kolkata

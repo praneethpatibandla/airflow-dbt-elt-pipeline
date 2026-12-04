@@ -219,6 +219,23 @@ docker compose exec warehouse psql -U weather -d weather \
   -c "select * from staging.stg_weather_hourly order by observed_at limit 5;"
 ```
 
+The marts (schema `marts`) are built on top of staging:
+
+| Model | Grain | Notes |
+| --- | --- | --- |
+| [`dim_location`](dbt/models/marts/dim_location.sql) | one row per loaded location | coordinates from the latest load; city, country and time zone from the seed [`dbt/seeds/locations.csv`](dbt/seeds/locations.csv) |
+| [`dim_date`](dbt/models/marts/dim_date.sql) | one row per calendar day | generated from `dim_date_start` to `dim_date_end` in [`dbt_project.yml`](dbt/dbt_project.yml) |
+
+When you add a city to `WEATHER_LOCATIONS`, also add a row for it to
+`dbt/seeds/locations.csv` (it still appears in `dim_location` without one,
+just with no country or time zone). `dbt build` loads the seed into
+`reference.locations` before building the models.
+
+```bash
+docker compose exec airflow-scheduler dbt build --select +dim_location dim_date
+docker compose exec warehouse psql -U weather -d weather -c "select * from marts.dim_location;"
+```
+
 To run dbt on the laptop instead (against `localhost:5433`):
 
 ```bash

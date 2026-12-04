@@ -876,3 +876,98 @@ docker compose exec airflow-scheduler python -m weather_elt.transform
 # put the data back: the load replaces yesterday's rows from the landing files
 docker compose exec airflow-scheduler python -m weather_elt.load
 ```
+
+## 13. Dimensions: dim_location and dim_date
+
+**What:** The first marts, both tables in the `marts` schema:
+
+- `dbt/models/marts/dim_location.sql`: one row per location that has been
+  loaded, with a surrogate key `location_key` (md5 of the slug), the city
+  name, country code and IANA time zone, the coordinates of the latest
+  load, and coverage columns (`first_weather_date`, `last_weather_date`,
+  `days_loaded`).
+- `dbt/seeds/locations.csv`: a dbt **seed**, a small CSV in the repo that
+  `dbt seed` (and `dbt build`) loads into `reference.locations`. It holds
+  what the API does not return: city name, country and time zone for the
+  five default locations. Column types are fixed in `dbt_project.yml`.
+- `dbt/models/marts/dim_date.sql`: a generated calendar, one row per day
+  from `dim_date_start` to `dim_date_end` (project vars, 2024-01-01 to
+  2030-12-31), with `date_key` (20261203), year, quarter, month and its
+  name, ISO year and week, ISO day of week, day name, `is_weekend` and the
+  first day of the month.
+- `_marts__models.yml` documents every column, with `unique` and
+  `not_null` tests on the keys; `_seeds.yml` documents the seed.
+- `tests/test_dbt_marts.py` checks without dbt that the marts read staging
+  (never the raw table), that every documented column is selected, that the
+  seed covers every default location with valid country codes and time
+  zones, and that the calendar range comes from the project vars.
+
+I ran the models' SQL (with `ref()` and `var()` filled in by hand) on a
+local PostgreSQL 16 with the session time zone set to Los Angeles: a
+location loaded with two different coordinates kept the latest ones, a
+location missing from the seed still got a row ("oslo_west" became "Oslo
+West" with no country), and `dim_date` had 2,557 unique days with the right
+weekdays, leap day and ISO weeks. dbt itself was not run.
+
+**Why:**
+- **Facts and dimensions.** A star schema splits data into *facts* (things
+  measured, many rows: one per location and hour, step 14) and
+  *dimensions* (the context you filter and group by: where, when). The
+  fact table stays narrow (keys and numbers), and a city's name or a day's
+  weekday is stored once, in its dimension, not on 24 x 365 rows. Reports
+  then read like `join dim_location ... where country_code = 'US' group by
+  dim_date.month_name`.
+- **Surrogate keys.** `location_key = md5(location_name)` gives every
+  location a fixed-width key that does not change if the display name
+  does. Because it is a deterministic hash, the fact model can compute the
+  same key from the slug without looking anything up, which keeps the
+  fact build simple and parallel.
+- **A type 1 dimension.** When a location's coordinates change, the
+  dimension is overwritten with the latest values (no history kept). That
+  is "slowly changing dimension type 1". Type 2 would keep one row per
+  version with `valid_from` / `valid_to` (dbt *snapshots* do this); it is
+  worth it when reports must show what an attribute *was* at the time,
+  which coordinates of a weather station rarely need.
+- **Built from the data, enriched by a seed.** Deriving the location list
+  from staging means a new city works end to end after its first load. The
+  seed adds hand-maintained attributes, and the `left join` means a city
+  missing from the seed still appears (with a readable fallback name)
+  instead of its facts silently losing their dimension row. Seeds are for
+  small, slow-changing reference data that belongs in version control
+  (country codes, mappings); never for real data loads.
+- **Generated dates.** A date dimension does not come from the facts:
+  built from the data, a day the pipeline missed would have no row, and
+  every "per day" report would quietly skip it. A generated calendar has
+  every day, so missing data shows up as a gap you can see. Using an
+  integer series (`start + n`) instead of a timestamp series avoids time
+  zones entirely; `extract(isodow)` (Monday = 1, Sunday = 7) avoids the
+  `dow` trap where Sunday is 0. ISO weeks need `iso_year` next to them:
+  2024-12-30 is in week 1 of 2025.
+- **Tables, not views.** Marts are what people query, so they are
+  materialized as tables (configured for the whole folder in step 09).
+  Both are tiny, so rebuilding them fully on every run is cheap; only the
+  fact table will need to be incremental (step 14).
+
+**Try it:**
+```bash
+pytest -q tests/test_dbt_marts.py
+docker compose up -d --build
+# make sure there is raw data (trigger the DAG, or run extract + load by hand)
+docker compose exec airflow-scheduler dbt build --select +dim_location dim_date
+# ... OK loaded seed file reference.locations
+# ... OK created sql table model marts.dim_location
+# ... OK created sql table model marts.dim_date
+docker compose exec warehouse psql -U weather -d weather \
+  -c "select location_name, city, country_code, timezone, days_loaded from marts.dim_location;"
+docker compose exec warehouse psql -U weather -d weather -c "
+  select date_day, day_name, iso_year, iso_week, is_weekend
+  from marts.dim_date where date_day between '2024-12-28' and '2025-01-02';"
+```
+Add a city that is not in the seed and watch the fallback:
+```bash
+WEATHER_LOCATIONS="portland:45.5152:-122.6784;oslo:59.9139:10.7522" \
+  PYTHONPATH=src python -m weather_elt.extract && PYTHONPATH=src python -m weather_elt.load
+docker compose exec airflow-scheduler dbt build --select +dim_location
+# oslo appears with city "Oslo" and empty country_code / timezone;
+# add "oslo,Oslo,NO,Europe/Oslo" to dbt/seeds/locations.csv and build again
+```

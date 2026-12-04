@@ -1,0 +1,20 @@
+version: 2
+
+seeds:
+  - name: locations
+    description: >
+      Hand-maintained details for the locations in WEATHER_LOCATIONS that
+      the API does not return: display name, country and time zone. Add a
+      row here when you add a city to the pipeline.
+    columns:
+      - name: location_name
+        description: Location slug, matching WEATHER_LOCATIONS.
+        data_tests:
+          - unique
+          - not_null
+      - name: city
+        description: Display name.
+      - name: country_code
+        description: ISO 3166-1 alpha-2 country code.
+      - name: timezone
+        description: IANA time zone name.

@@ -23,7 +23,7 @@ was added and why.
 - [x] 12. Run dbt from the DAG after the load (build, then test)
 
 ## Phase 4 - Marts
-- [ ] 13. Dimensions: dim_location and dim_date
+- [x] 13. Dimensions: dim_location and dim_date
 - [ ] 14. Incremental fact model: fct_weather_hourly
 - [ ] 15. Daily summary mart (min / max / mean temperature, total precipitation)
 - [ ] 16. dbt tests: generic, relationships, accepted values and singular tests

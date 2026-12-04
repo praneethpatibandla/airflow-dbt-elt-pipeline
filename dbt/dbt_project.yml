@@ -10,12 +10,21 @@ version: "1.0.0"
 profile: weather
 
 model-paths: ["models"]
+seed-paths: ["seeds"]
 macro-paths: ["macros"]
 test-paths: ["tests"]
 clean-targets: ["target", "dbt_packages"]
 
 flags:
   send_anonymous_usage_stats: false
+
+vars:
+  # The calendar range of dim_date. A date dimension is generated, not
+  # loaded, so it can cover days with no weather data yet (and future days
+  # that a backfill or the next daily run will fill). Widen it here if you
+  # load older history; the relationship tests of step 16 will tell you.
+  dim_date_start: "2024-01-01"
+  dim_date_end: "2030-12-31"
 
 models:
   weather_elt:
@@ -29,3 +38,16 @@ models:
     marts:
       +schema: marts
       +materialized: table
+
+seeds:
+  weather_elt:
+    # Small, hand-maintained reference tables (CSV files in seeds/), loaded
+    # with `dbt seed` (or as part of `dbt build`).
+    +schema: reference
+    locations:
+      # Explicit types: otherwise dbt guesses them from the CSV values.
+      +column_types:
+        location_name: text
+        city: text
+        country_code: char(2)
+        timezone: text
