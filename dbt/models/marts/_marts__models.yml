@@ -118,3 +118,47 @@ models:
         description: When the raw row was loaded. Drives the incremental filter.
       - name: load_id
         description: Id of the loader run that produced the raw row.
+
+  - name: fct_weather_daily
+    description: >
+      Daily weather summary, one row per location and local calendar day
+      (midnight to midnight in the location's time zone from dim_location,
+      UTC if it has none). Built from fct_weather_hourly and rebuilt on
+      every run. Filter on is_complete_day: the first and last local days
+      of the loaded range only have part of their hours.
+    columns:
+      - name: weather_day_id
+        description: Surrogate key, md5 of location_key and local_date.
+        data_tests:
+          - unique
+          - not_null
+      - name: location_key
+        description: Key of the location in dim_location.
+        data_tests:
+          - not_null
+      - name: date_key
+        description: The local day, YYYYMMDD; key of the day in dim_date.
+        data_tests:
+          - not_null
+      - name: local_date
+        description: The local calendar day, as a date.
+        data_tests:
+          - not_null
+      - name: expected_hours
+        description: Hours in this local day, 24 (23 or 25 on daylight-saving change days).
+      - name: hours_observed
+        description: Hourly rows loaded for this local day.
+      - name: is_complete_day
+        description: True when every hour of the local day has a temperature.
+      - name: min_temperature_c
+        description: Lowest hourly temperature of the day, in degrees Celsius.
+      - name: max_temperature_c
+        description: Highest hourly temperature of the day, in degrees Celsius.
+      - name: mean_temperature_c
+        description: Mean of the hourly temperatures, in degrees Celsius, rounded to 2 decimals.
+      - name: total_precipitation_mm
+        description: Sum of the hourly precipitation, in mm, rounded to 2 decimals.
+      - name: hours_with_precipitation
+        description: Number of hours with any precipitation.
+      - name: max_wind_speed_kmh
+        description: Highest hourly wind speed of the day, in km/h.

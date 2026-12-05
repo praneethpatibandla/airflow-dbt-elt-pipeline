@@ -25,7 +25,7 @@ was added and why.
 ## Phase 4 - Marts
 - [x] 13. Dimensions: dim_location and dim_date
 - [x] 14. Incremental fact model: fct_weather_hourly
-- [ ] 15. Daily summary mart (min / max / mean temperature, total precipitation)
+- [x] 15. Daily summary mart (min / max / mean temperature, total precipitation)
 - [ ] 16. dbt tests: generic, relationships, accepted values and singular tests
 - [ ] 17. dbt docs, model descriptions and an exposure for the marts
 

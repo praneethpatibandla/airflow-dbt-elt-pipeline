@@ -23,7 +23,7 @@ raw schema      raw.weather_responses
         |
         v   transform (dbt, SQL inside the database)
 staging         stg_weather_hourly     typed, one row per location and hour
-marts           dim_location, dim_date, fct_weather_hourly, daily summary
+marts           dim_location, dim_date, fct_weather_hourly, fct_weather_daily
 ```
 
 ELT, not ETL: the data is loaded into the warehouse first, exactly as the
@@ -226,6 +226,7 @@ The marts (schema `marts`) are built on top of staging:
 | [`dim_location`](dbt/models/marts/dim_location.sql) | one row per loaded location | coordinates from the latest load; city, country and time zone from the seed [`dbt/seeds/locations.csv`](dbt/seeds/locations.csv) |
 | [`dim_date`](dbt/models/marts/dim_date.sql) | one row per calendar day | generated from `dim_date_start` to `dim_date_end` in [`dbt_project.yml`](dbt/dbt_project.yml) |
 | [`fct_weather_hourly`](dbt/models/marts/fct_weather_hourly.sql) | one row per location and hour (UTC) | incremental: each run only processes newly loaded raw rows |
+| [`fct_weather_daily`](dbt/models/marts/fct_weather_daily.sql) | one row per location and local day | min / max / mean temperature, total precipitation, max wind; `is_complete_day` flags partial days |
 
 When you add a city to `WEATHER_LOCATIONS`, also add a row for it to
 `dbt/seeds/locations.csv` (it still appears in `dim_location` without one,
@@ -244,6 +245,19 @@ scratch so old rows get the new logic:
 
 ```bash
 docker compose exec airflow-scheduler dbt build --full-refresh --select fct_weather_hourly
+```
+
+`fct_weather_daily` groups hours by the *local* day of each location (time
+zone from the seed). The pipeline loads UTC days, so the first and last
+local days of what is loaded only have some of their hours; filter on
+`is_complete_day` for figures you can trust:
+
+```bash
+docker compose exec warehouse psql -U weather -d weather -c "
+  select l.city, d.local_date, d.min_temperature_c, d.max_temperature_c,
+         d.mean_temperature_c, d.total_precipitation_mm
+  from marts.fct_weather_daily d join marts.dim_location l using (location_key)
+  where d.is_complete_day order by d.local_date, l.city;"
 ```
 
 To run dbt on the laptop instead (against `localhost:5433`):

@@ -24,7 +24,7 @@ MARTS_DIR = DBT_DIR / "models" / "marts"
 MARTS_YML = MARTS_DIR / "_marts__models.yml"
 LOCATIONS_SEED = DBT_DIR / "seeds" / "locations.csv"
 DIMENSIONS = ["dim_location", "dim_date"]
-FACTS = ["fct_weather_hourly"]
+FACTS = ["fct_weather_hourly", "fct_weather_daily"]
 
 
 def model_sql(name: str) -> str:
@@ -165,3 +165,41 @@ def test_fact_keys_match_the_dimension_keys():
     assert "md5(latest_coordinates.location_name) as location_key" in location
     assert "to_char(weather_date, 'YYYYMMDD')::integer as date_key" in fact
     assert "to_char(date_day, 'YYYYMMDD')::integer as date_key" in calendar
+
+
+# --- fct_weather_daily ----------------------------------------------------
+
+
+def test_daily_summary_builds_on_the_hourly_fact_and_location_time_zone():
+    sql = model_sql("fct_weather_daily")
+    assert "{{ ref('fct_weather_hourly') }}" in sql
+    assert "{{ ref('dim_location') }}" in sql
+    # Every location needs a zone, or its hours would vanish from the day.
+    assert "coalesce(timezone, 'UTC')" in sql
+    assert "at time zone locations.timezone)::date as local_date" in sql
+
+
+def test_daily_summary_is_one_row_per_location_and_local_day():
+    sql = model_sql("fct_weather_daily")
+    assert re.search(r"group by location_key, timezone, local_date\b", sql)
+    assert "to_char(local_date, 'YYYYMMDD')::integer as date_key" in sql
+    # Full rebuild, not incremental (see the comment at the top of the model).
+    assert "is_incremental" not in sql
+
+
+def test_daily_summary_has_the_promised_measures():
+    sql = model_sql("fct_weather_daily")
+    for expression in (
+        "min(temperature_c)",
+        "max(temperature_c)",
+        "avg(temperature_c)",
+        "sum(precipitation_mm)",
+    ):
+        assert expression in sql
+
+
+def test_completeness_uses_the_real_length_of_the_local_day():
+    sql = model_sql("fct_weather_daily")
+    # Not a hard-coded 24: daylight-saving days have 23 or 25 hours.
+    assert "hours_with_temperature = expected_hours as is_complete_day" in sql
+    assert "= 24" not in sql

@@ -1060,3 +1060,85 @@ Rebuild from scratch after changing the model:
 ```bash
 docker compose exec airflow-scheduler dbt build --full-refresh --select fct_weather_hourly
 ```
+
+## 15. Daily summary mart (min / max / mean temperature, total precipitation)
+
+**What:** `marts.fct_weather_daily`, one row per location and **local**
+calendar day:
+
+- `dbt/models/marts/fct_weather_daily.sql` reads `fct_weather_hourly`,
+  takes each location's IANA time zone from `dim_location` (UTC if the seed
+  has none), converts every hour to local time and groups by local day. It
+  outputs min / max / mean temperature, total precipitation, the number of
+  hours with precipitation and the strongest wind, plus `location_key` and
+  `date_key` (the local day) to join the dimensions.
+- Completeness columns: `expected_hours` (24, or 23 / 25 on daylight-saving
+  change days), `hours_observed`, and `is_complete_day`, true only when
+  every hour of the local day has a temperature.
+- A plain table (the marts default), rebuilt on every run.
+- `_marts__models.yml` documents and tests the new model;
+  `tests/test_dbt_marts.py` checks that it builds on the hourly fact and
+  the location time zone, groups by location and local day, has the
+  promised measures, and does not hard-code 24 hours a day.
+
+I ran the SQL by hand on a local PostgreSQL 16 with test data for
+Portland, Seattle and Hyderabad. 2026-11-01 in Portland (clocks go back
+an hour) expected and got 25 hours and was marked complete; Hyderabad's
++05:30 offset split hours correctly; the first and last local day of each
+location were marked incomplete. dbt itself was not run.
+
+**Why:**
+- **Whose midnight?** Aggregating by UTC day is easy but wrong for people:
+  the UTC day of 3 December is 4 pm on the 2nd to 4 pm on the 3rd in
+  Portland, so its "daily high" mixes two afternoons. Converting to the
+  location's time zone first gives the day a local reader means. In
+  PostgreSQL, `timestamptz at time zone 'America/Los_Angeles'` gives the
+  local wall-clock time; `::date` of that is the local day.
+- **IANA zones, not fixed offsets.** Storing `-08:00` would be wrong half
+  the year. A zone name like `America/Los_Angeles` carries the daylight
+  saving rules, so the database knows that 1 November 2026 lasts 25 hours
+  there. The expected length of a day is computed from the zone (next
+  local midnight minus this local midnight), never assumed to be 24.
+- **Make partial data visible.** The loader works in UTC days, so the
+  newest local day is missing the hours that are still "tomorrow" in UTC.
+  Dropping incomplete days would hide that data exists; showing them
+  unmarked would publish a "daily maximum" built from 8 hours. A flag lets
+  every report decide, and makes the rule explicit. The same idea covers
+  gaps in the source: `count(temperature_c)` skips NULLs, so a day with a
+  missing reading is not complete either.
+- **Facts at two grains.** The hourly fact is the detailed record; the
+  daily fact is an aggregate fact table built from it, a common pattern
+  when most questions are "per day". Building it from `fct_weather_hourly`
+  (not from staging) means both always agree, and dbt orders them
+  correctly from the `ref()`.
+- **Why not incremental too?** It is one row per location and day (about
+  1,800 rows a year here), so rebuilding takes milliseconds, and a full
+  rebuild means a reloaded hour or a corrected time zone in the seed is
+  always reflected everywhere. Incremental logic adds risk (a local day
+  spans two loads), so it is worth it only when the full build gets slow.
+- **Rounding at the end.** The mean of floats and the sum of floats get
+  long tails (`0.1 + 0.2 = 0.30000000000000004`); rounding is done once in
+  the final select, after all arithmetic, so it never compounds.
+
+**Try it:**
+```bash
+pytest -q tests/test_dbt_marts.py
+docker compose up -d --build
+docker compose exec airflow-scheduler dbt build --select +fct_weather_daily
+docker compose exec warehouse psql -U weather -d weather -c "
+  select l.city, d.local_date, d.expected_hours, d.hours_observed, d.is_complete_day,
+         d.min_temperature_c, d.max_temperature_c, d.mean_temperature_c, d.total_precipitation_mm
+  from marts.fct_weather_daily d join marts.dim_location l using (location_key)
+  order by l.city, d.local_date;"
+```
+Load a window that crosses the end of daylight saving time and look for
+the 25 hour day:
+```bash
+WEATHER_START_DATE=2026-10-31 WEATHER_END_DATE=2026-11-02 PYTHONPATH=src python -m weather_elt.extract
+WEATHER_START_DATE=2026-10-31 WEATHER_END_DATE=2026-11-02 PYTHONPATH=src python -m weather_elt.load
+docker compose exec airflow-scheduler dbt build --select +fct_weather_daily
+docker compose exec warehouse psql -U weather -d weather -c "
+  select l.city, d.local_date, d.expected_hours from marts.fct_weather_daily d
+  join marts.dim_location l using (location_key) where d.expected_hours <> 24;"
+# Portland, Seattle, New York: 2026-11-01 has 25 hours
+```
