@@ -1,4 +1,4 @@
-# Documentation and key tests for the marts.
+# Documentation and key tests for the marts (dimensions and facts).
 # Relationship and accepted-values tests come in step 16.
 
 version: 2
@@ -79,3 +79,42 @@ models:
         description: True on Saturday and Sunday.
       - name: month_start_date
         description: First day of the month, handy for monthly grouping.
+
+  - name: fct_weather_hourly
+    description: >
+      Hourly weather facts, one row per location and hour (UTC). Keys to
+      dim_location and dim_date plus the measures. Incremental: each run
+      reads only newly loaded raw rows and replaces whole location-days
+      (delete+insert on location_key and date_key).
+    columns:
+      - name: weather_hour_id
+        description: Surrogate key of the row, md5 of location_name and the hour (same as staging).
+        data_tests:
+          - unique
+          - not_null
+      - name: location_key
+        description: Key of the location in dim_location.
+        data_tests:
+          - not_null
+      - name: date_key
+        description: The UTC day, YYYYMMDD; key of the day in dim_date.
+        data_tests:
+          - not_null
+      - name: observed_at
+        description: Start of the hour, UTC (timestamptz).
+        data_tests:
+          - not_null
+      - name: temperature_c
+        description: Air temperature at 2 m, in degrees Celsius.
+      - name: relative_humidity_pct
+        description: Relative humidity at 2 m, in percent.
+      - name: precipitation_mm
+        description: Total precipitation in the hour, in mm.
+      - name: wind_speed_kmh
+        description: Wind speed at 10 m, in km/h.
+      - name: weather_code
+        description: WMO weather interpretation code.
+      - name: loaded_at
+        description: When the raw row was loaded. Drives the incremental filter.
+      - name: load_id
+        description: Id of the loader run that produced the raw row.

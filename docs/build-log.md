@@ -971,3 +971,92 @@ docker compose exec airflow-scheduler dbt build --select +dim_location
 # oslo appears with city "Oslo" and empty country_code / timezone;
 # add "oslo,Oslo,NO,Europe/Oslo" to dbt/seeds/locations.csv and build again
 ```
+
+## 14. Incremental fact model: fct_weather_hourly
+
+**What:** The fact table of the star schema, `marts.fct_weather_hourly`,
+one row per location and hour (UTC):
+
+- `dbt/models/marts/fct_weather_hourly.sql`: keys to the dimensions
+  (`location_key` = md5 of the slug, `date_key` = the UTC day as
+  `YYYYMMDD`), the measures (temperature, humidity, precipitation, wind,
+  weather code) and lineage (`loaded_at`, `load_id`). Its own key is
+  `weather_hour_id`, the same value as in staging.
+- It is **incremental**: the first build creates the whole table; every
+  later run reads only raw rows with a `loaded_at` newer than the newest
+  one already in the table (minus a 3 hour lookback, the project var
+  `fct_weather_hourly_lookback_hours`), and replaces the location-days in
+  that batch with `delete+insert` on `(location_key, date_key)`.
+- `_marts__models.yml` documents every column and tests the keys.
+- `tests/test_dbt_marts.py` now also checks the fact model: incremental
+  with `delete+insert`, the unique key columns are selected, the
+  incremental filter uses `loaded_at`, `{{ this }}` and the lookback var,
+  and the key expressions are the same as in `dim_location` and `dim_date`.
+
+I ran the model's SQL (with `ref()`, `var()` and `{{ this }}` filled in by
+hand, and the delete and insert written out the way dbt-postgres does
+them) on a local PostgreSQL 16: a first full build, then an incremental run
+after reloading one day with only 23 hours and new values plus a new
+location. The reloaded day ended with exactly its 23 new hours (the stale
+24th hour was gone), the other day was untouched, and a third run with no
+new data left the 71 rows unchanged. dbt itself was not run.
+
+**Why:**
+- **Why incremental?** A table model rebuilds everything on every run.
+  The fact table is the one model that grows without limit (5 locations x
+  24 hours x 365 days = 43,800 rows a year, and real fact tables have
+  billions), while each daily run only adds one day. An incremental model
+  processes just the new data: on the first run, `is_incremental()` is
+  false and dbt builds the full table; afterwards it is true, so the
+  `where loaded_at > (select max(loaded_at) from {{ this }})` filter kicks
+  in and `{{ this }}` refers to the existing table.
+- **A high-water mark on load time, not event time.** The filter uses
+  `loaded_at` (when the row arrived), not `observed_at` (what hour it
+  describes). A backfill of last month (step 18) loads old hours *today*;
+  filtering on event time would skip them, filtering on load time picks
+  them up.
+- **Why the lookback?** `loaded_at` is the start time of the loader's
+  transaction. A load that started at 10:00 but committed at 10:05 could
+  commit after a dbt run at 10:02 that already saw a newer row, and its
+  rows would be just "older" than the high-water mark forever. Re-reading
+  the last few hours costs a few hundred rows and closes that gap. This
+  only works because re-processing is idempotent (next point).
+- **delete+insert on the raw row's key.** `unique_key` tells dbt which
+  existing rows a batch replaces. Using the *fact* row's key
+  (`weather_hour_id`) would update hours that exist again, but an hour
+  that disappeared from a reloaded day would stay behind forever. Using the
+  raw row's key (location and day) replaces whole days, mirroring the
+  loader's "replace the window" rule from step 07, so the fact table always
+  equals what a full refresh would build. (dbt-postgres also offers
+  `merge`, on PostgreSQL 15+, and `append`, which would duplicate rows on
+  every rerun.)
+- **Full refresh as the escape hatch.** When the logic of an incremental
+  model changes, old rows were built with the old logic. `dbt build
+  --full-refresh --select fct_weather_hourly` drops and rebuilds it.
+  `on_schema_change='fail'` makes a column change stop the run with a clear
+  error instead of quietly adding a column that is NULL for every old row.
+- **Narrow facts.** No city names or weekday names here: the fact holds
+  keys and numbers, and joins to `dim_location` and `dim_date` for the
+  rest. The keys are deterministic expressions (md5 of the slug, the date
+  as an integer), so the fact never has to look them up, and a test checks
+  that both sides compute them the same way.
+
+**Try it:**
+```bash
+pytest -q tests/test_dbt_marts.py
+docker compose up -d --build
+docker compose exec airflow-scheduler dbt build --select +fct_weather_hourly
+# first run: ... OK created sql incremental model marts.fct_weather_hourly
+docker compose exec airflow-scheduler dbt build --select fct_weather_hourly
+# second run: same message, but only rows loaded in the last ~3 hours were processed
+docker compose exec warehouse psql -U weather -d weather -c "
+  select l.city, d.date_day, count(*) as hours, round(avg(f.temperature_c)::numeric, 1) as avg_c
+  from marts.fct_weather_hourly f
+  join marts.dim_location l using (location_key)
+  join marts.dim_date d using (date_key)
+  group by 1, 2 order by 2, 1;"
+```
+Rebuild from scratch after changing the model:
+```bash
+docker compose exec airflow-scheduler dbt build --full-refresh --select fct_weather_hourly
+```

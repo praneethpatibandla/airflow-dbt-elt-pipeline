@@ -225,6 +225,7 @@ The marts (schema `marts`) are built on top of staging:
 | --- | --- | --- |
 | [`dim_location`](dbt/models/marts/dim_location.sql) | one row per loaded location | coordinates from the latest load; city, country and time zone from the seed [`dbt/seeds/locations.csv`](dbt/seeds/locations.csv) |
 | [`dim_date`](dbt/models/marts/dim_date.sql) | one row per calendar day | generated from `dim_date_start` to `dim_date_end` in [`dbt_project.yml`](dbt/dbt_project.yml) |
+| [`fct_weather_hourly`](dbt/models/marts/fct_weather_hourly.sql) | one row per location and hour (UTC) | incremental: each run only processes newly loaded raw rows |
 
 When you add a city to `WEATHER_LOCATIONS`, also add a row for it to
 `dbt/seeds/locations.csv` (it still appears in `dim_location` without one,
@@ -234,6 +235,15 @@ just with no country or time zone). `dbt build` loads the seed into
 ```bash
 docker compose exec airflow-scheduler dbt build --select +dim_location dim_date
 docker compose exec warehouse psql -U weather -d weather -c "select * from marts.dim_location;"
+```
+
+`fct_weather_hourly` is an incremental model: after the first build, each
+run reads only raw rows loaded since the last one (plus a 3 hour lookback)
+and replaces those location-days. If you change its SQL, rebuild it from
+scratch so old rows get the new logic:
+
+```bash
+docker compose exec airflow-scheduler dbt build --full-refresh --select fct_weather_hourly
 ```
 
 To run dbt on the laptop instead (against `localhost:5433`):

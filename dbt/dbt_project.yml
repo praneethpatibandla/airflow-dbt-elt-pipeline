@@ -25,6 +25,9 @@ vars:
   # load older history; the relationship tests of step 16 will tell you.
   dim_date_start: "2024-01-01"
   dim_date_end: "2030-12-31"
+  # How far back fct_weather_hourly re-reads raw rows on an incremental
+  # run, before the newest loaded_at it already holds (see the model).
+  fct_weather_hourly_lookback_hours: 3
 
 models:
   weather_elt:
