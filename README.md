@@ -260,6 +260,31 @@ docker compose exec warehouse psql -U weather -d weather -c "
   where d.is_complete_day order by d.local_date, l.city;"
 ```
 
+### Data tests
+
+`dbt build` runs every test right after the model it checks, and skips
+everything downstream of a failure:
+
+- **Keys:** `unique` and `not_null` on every primary key, and a
+  `relationships` test from each fact key (`location_key`, `date_key`) to
+  its dimension.
+- **Values:** `accepted_values` (WMO weather codes, ISO weekdays, 23 / 24 /
+  25 hour days) and a custom generic test,
+  [`accepted_range`](dbt/tests/generic/accepted_range.sql) (temperature,
+  humidity, precipitation, wind).
+- **Singular tests** in [`dbt/tests/`](dbt/tests/): every raw day flattens
+  into 24 UTC hours, daily min <= mean <= max, and the daily fact's hours
+  add up to the hourly fact's rows.
+
+A location missing from the seed only *warns* (`dim_location.timezone`).
+
+```bash
+docker compose exec airflow-scheduler dbt test                        # all tests
+docker compose exec airflow-scheduler dbt test --select fct_weather_daily
+docker compose exec airflow-scheduler dbt test --select test_type:singular
+docker compose exec airflow-scheduler dbt test --store-failures       # keep the failing rows
+```
+
 To run dbt on the laptop instead (against `localhost:5433`):
 
 ```bash

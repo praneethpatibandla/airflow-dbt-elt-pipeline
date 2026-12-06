@@ -1142,3 +1142,90 @@ docker compose exec warehouse psql -U weather -d weather -c "
   join marts.dim_location l using (location_key) where d.expected_hours <> 24;"
 # Portland, Seattle, New York: 2026-11-01 has 25 hours
 ```
+
+## 16. dbt tests: generic, relationships, accepted values and singular tests
+
+**What:** A real test suite for the dbt project, on top of the `unique` /
+`not_null` key tests added with each model:
+
+- **Relationships:** `location_key` and `date_key` in both fact tables must
+  exist in `dim_location` and `dim_date`.
+- **Accepted values:** WMO weather codes in `stg_weather_hourly`, `quarter`
+  and `day_of_week` in `dim_date`, and 23 / 24 / 25 for `expected_hours` in
+  `fct_weather_daily`. All with `quote: false`, because the columns are
+  integers.
+- **A custom generic test,** `dbt/tests/generic/accepted_range.sql`, used
+  for plausible ranges: temperature -90 to 60 °C, humidity 0 to 100 %,
+  precipitation and wind never negative, 1 to 25 hours in a local day.
+- **Three singular tests** in `dbt/tests/`:
+  - `assert_raw_days_have_24_utc_hours`: each raw row becomes exactly 24
+    hours, all inside its UTC day;
+  - `assert_daily_temperatures_are_ordered`: min <= mean <= max;
+  - `assert_daily_hours_reconcile_with_hourly`: per location, the daily
+    fact's `hours_observed` adds up to the hourly fact's row count.
+- **A warning, not an error:** `dim_location.timezone` is `not_null` with
+  `severity: warn`, a reminder to add new cities to the seed.
+- `tests/test_dbt_tests.py` checks the wiring without dbt: every fact key
+  has its relationships test, `accepted_range` always gets a bound, integer
+  accepted values are unquoted, and singular tests use `ref()` / `source()`
+  instead of hard-coded schemas.
+
+dbt itself was not run. I checked the logic by rendering the models and
+tests with plain Jinja and running them on a local PostgreSQL 16 with
+synthetic data for four locations: everything passed on clean data (with
+the expected timezone warning for a location not in the seed), and each
+test I broke on purpose was caught (humidity of 140 %, weather code 42, a
+day with 20 hours, a fact row pointing at a missing date).
+
+**Why:**
+- **Tests are queries that return bad rows.** Every dbt test, built-in or
+  your own, compiles to a `select`; zero rows means pass. That makes them
+  easy to write and to debug: `dbt test --store-failures` saves the
+  failing rows in a table you can query.
+- **Relationships replace foreign keys.** dbt drops and recreates tables,
+  so database foreign keys are impractical in a warehouse. Without them an
+  orphan key just disappears from every inner join, and a report silently
+  shows less than the data holds. The relationships test is the foreign
+  key, checked after every build. On `date_key` it also tells you when
+  data falls outside the `dim_date` range in `dbt_project.yml`.
+- **Test where the problem appears.** Value checks sit on staging, the
+  first typed layer: `dbt build` tests a model straight after building it
+  and skips everything downstream on failure, so a unit mix-up (Fahrenheit
+  in a Celsius column) stops before it reaches the marts. Business rules
+  that span rows or models (reconciliation, ordering) are singular tests on
+  the marts.
+- **Generic vs singular.** A generic test is a parameterised macro you
+  attach to any column in YAML (`unique`, `relationships`, or your own
+  `accepted_range`); a singular test is a one-off SQL file for a rule that
+  only makes sense in one place. dbt-utils has an `accepted_range` too, but
+  writing it here keeps the image free of packages and shows how small a
+  generic test is.
+- **Reconciliation tests** compare counts or totals between layers. They
+  catch the bugs nothing else does: a join that drops rows or duplicates
+  them passes every key and range test, but not "the hours add up".
+- **Severity is a decision.** An error means "do not trust the marts"; a
+  warning means "someone should look". A new city without a time zone
+  still produces correct data (UTC days), so it warns. Making everything an
+  error trains people to ignore red runs.
+
+**Try it:**
+```bash
+pytest -q tests/test_dbt_tests.py
+docker compose up -d --build
+docker compose exec airflow-scheduler dbt build                       # models + all tests
+docker compose exec airflow-scheduler dbt test --select test_type:singular
+docker compose exec airflow-scheduler dbt test --select fct_weather_hourly
+```
+See a test fail: break one raw value, rebuild, and read the failing rows.
+```bash
+docker compose exec warehouse psql -U weather -d weather -c "
+  update raw.weather_responses
+  set response = jsonb_set(response, '{hourly,relative_humidity_2m,0}', '140')
+  where ctid = (select ctid from raw.weather_responses limit 1);"
+docker compose exec airflow-scheduler dbt build --select stg_weather_hourly --store-failures
+# FAIL 1 accepted_range_stg_weather_hourly_relative_humidity_pct...
+# dbt prints the table it stored the failing rows in: select from it with psql
+```
+Then reload that day from its landing file (`python -m weather_elt.load`
+with `WEATHER_START_DATE` / `WEATHER_END_DATE` set to that day) to put the
+real value back.

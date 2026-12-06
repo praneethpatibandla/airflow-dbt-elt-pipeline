@@ -1,5 +1,9 @@
-# Documentation and key tests for the marts (dimensions and facts).
-# Relationship and accepted-values tests come in step 16.
+# Documentation and tests for the marts (dimensions and facts).
+#
+# Keys: unique + not_null on every primary key, and a relationships test
+# from every fact key to its dimension, so a join can never lose rows.
+# Values: accepted_values / accepted_range where the domain is known.
+# Checks that span several rows or models are singular tests in dbt/tests/.
 
 version: 2
 
@@ -29,6 +33,13 @@ models:
         description: ISO 3166-1 alpha-2 country code, e.g. US.
       - name: timezone
         description: IANA time zone name, e.g. America/Los_Angeles.
+        data_tests:
+          # A location missing from the seed still works (daily facts fall
+          # back to UTC days), so this only warns: a reminder to add a row
+          # to seeds/locations.csv, not a reason to stop the pipeline.
+          - not_null:
+              config:
+                severity: warn
       - name: latitude
         description: Latitude used in the most recent load, in degrees.
       - name: longitude
@@ -59,6 +70,10 @@ models:
         description: Calendar year.
       - name: quarter
         description: Quarter of the year, 1-4.
+        data_tests:
+          - accepted_values:
+              values: [1, 2, 3, 4]
+              quote: false
       - name: month
         description: Month number, 1-12.
       - name: month_name
@@ -73,6 +88,11 @@ models:
         description: ISO 8601 week number, 1-53 (weeks start on Monday).
       - name: day_of_week
         description: ISO day of week, 1 = Monday ... 7 = Sunday.
+        data_tests:
+          # Guards the classic mistake: extract(dow) numbers Sunday as 0.
+          - accepted_values:
+              values: [1, 2, 3, 4, 5, 6, 7]
+              quote: false
       - name: day_name
         description: Day name, e.g. Thursday.
       - name: is_weekend
@@ -96,10 +116,20 @@ models:
         description: Key of the location in dim_location.
         data_tests:
           - not_null
+          # Every fact row points at an existing location (a foreign key
+          # that PostgreSQL does not enforce, because dbt rebuilds tables).
+          - relationships:
+              to: ref('dim_location')
+              field: location_key
       - name: date_key
         description: The UTC day, YYYYMMDD; key of the day in dim_date.
         data_tests:
           - not_null
+          # Fails when data falls outside dim_date_start / dim_date_end in
+          # dbt_project.yml: widen the calendar, do not drop the test.
+          - relationships:
+              to: ref('dim_date')
+              field: date_key
       - name: observed_at
         description: Start of the hour, UTC (timestamptz).
         data_tests:
@@ -136,18 +166,36 @@ models:
         description: Key of the location in dim_location.
         data_tests:
           - not_null
+          # Every fact row points at an existing location (a foreign key
+          # that PostgreSQL does not enforce, because dbt rebuilds tables).
+          - relationships:
+              to: ref('dim_location')
+              field: location_key
       - name: date_key
         description: The local day, YYYYMMDD; key of the day in dim_date.
         data_tests:
           - not_null
+          # Fails when data falls outside dim_date_start / dim_date_end in
+          # dbt_project.yml: widen the calendar, do not drop the test.
+          - relationships:
+              to: ref('dim_date')
+              field: date_key
       - name: local_date
         description: The local calendar day, as a date.
         data_tests:
           - not_null
       - name: expected_hours
         description: Hours in this local day, 24 (23 or 25 on daylight-saving change days).
+        data_tests:
+          - accepted_values:
+              values: [23, 24, 25]
+              quote: false
       - name: hours_observed
         description: Hourly rows loaded for this local day.
+        data_tests:
+          - accepted_range:
+              min_value: 1
+              max_value: 25
       - name: is_complete_day
         description: True when every hour of the local day has a temperature.
       - name: min_temperature_c

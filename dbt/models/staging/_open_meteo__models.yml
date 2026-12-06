@@ -1,5 +1,10 @@
-# Documentation and basic tests for the staging models.
-# More tests (relationships, accepted values, singular tests) come in step 16.
+# Documentation and tests for the staging models.
+#
+# Staging is the first layer that has typed columns, so it is where the
+# values themselves are checked: plausible ranges (the custom generic test
+# in tests/generic/accepted_range.sql) and known codes (accepted_values).
+# A failure here makes `dbt build` skip every mart built on top.
+# Row-count checks across models are singular tests in dbt/tests/.
 
 version: 2
 
@@ -33,14 +38,37 @@ models:
         description: Longitude that was requested, in degrees.
       - name: temperature_c
         description: Air temperature at 2 m, in degrees Celsius. NULL for a gap in the source.
+        data_tests:
+          # Roughly the records ever measured on Earth (-89.2 and 56.7).
+          # Outside them is a unit mix-up (Fahrenheit, Kelvin), not weather.
+          - accepted_range:
+              min_value: -90
+              max_value: 60
       - name: relative_humidity_pct
         description: Relative humidity at 2 m, in percent.
+        data_tests:
+          - accepted_range:
+              min_value: 0
+              max_value: 100
       - name: precipitation_mm
         description: Total precipitation (rain, showers, snow) in the hour, in mm.
+        data_tests:
+          - accepted_range:
+              min_value: 0
       - name: wind_speed_kmh
         description: Wind speed at 10 m, in km/h.
+        data_tests:
+          - accepted_range:
+              min_value: 0
       - name: weather_code
         description: WMO weather interpretation code (0 = clear sky, 61 = slight rain, ...).
+        data_tests:
+          # The codes Open-Meteo documents. quote: false compares them as
+          # integers (the default quotes them as text: '0', '1', ...).
+          - accepted_values:
+              values: [0, 1, 2, 3, 45, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67,
+                       71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 99]
+              quote: false
       - name: extracted_at
         description: When the API was called.
       - name: loaded_at
