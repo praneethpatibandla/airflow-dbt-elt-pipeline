@@ -1,0 +1,26 @@
+# Exposures: who uses the marts, outside dbt.
+#
+# An exposure is a node on the lineage graph *downstream* of the models it
+# depends on. It answers "if I change fct_weather_daily, what breaks?" and
+# lets you build exactly what a consumer needs:
+#     dbt build --select +exposure:daily_weather_report
+
+version: 2
+
+exposures:
+  - name: daily_weather_report
+    label: Daily weather report
+    type: analysis
+    maturity: medium
+    description: >
+      Daily minimum, maximum and mean temperature, precipitation and wind
+      per city for the last two weeks, complete local days only. The query
+      is analyses/daily_weather_report.sql; compile it with
+      `dbt compile --select daily_weather_report` and run it in psql or
+      any SQL client connected to the warehouse.
+    depends_on:
+      - ref('fct_weather_daily')
+      - ref('dim_location')
+      - ref('dim_date')
+    owner:
+      name: Praneeth Patibandla

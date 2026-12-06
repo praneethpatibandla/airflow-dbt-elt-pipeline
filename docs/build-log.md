@@ -1229,3 +1229,67 @@ docker compose exec airflow-scheduler dbt build --select stg_weather_hourly --st
 Then reload that day from its landing file (`python -m weather_elt.load`
 with `WEATHER_START_DATE` / `WEATHER_END_DATE` set to that day) to put the
 real value back.
+
+## 17. dbt docs, model descriptions and an exposure for the marts
+
+**What:** The dbt project now documents itself:
+
+- `dbt/models/docs.md` holds **docs blocks**: an `__overview__` that
+  becomes the front page of the docs site (layers, schemas, where to
+  start), and shared descriptions (`location_key`, `weather_hour_id`,
+  `loaded_at`, `load_id`, `is_complete_day`) that the YAML files reuse with
+  `"{{ doc('...') }}"` instead of repeating slightly different wording.
+- `+persist_docs` in `dbt_project.yml` writes every model and column
+  description into PostgreSQL as `COMMENT`s.
+- An **exposure**, `daily_weather_report` in `dbt/models/exposures.yml`,
+  declares that a report depends on `fct_weather_daily`, `dim_location`
+  and `dim_date`. Its query lives in
+  `dbt/analyses/daily_weather_report.sql`, a dbt **analysis**: compiled
+  (so `ref()` works), never run or materialized.
+- `tests/test_dbt_docs.py` fails when a model, seed, source table or
+  column has no description, when a `doc('...')` call has no matching
+  block (or a block is unused), and when the exposure lists a model that
+  does not exist or does not match what its analysis selects.
+
+I ran the analysis query (rendered by hand) on a local PostgreSQL 16 with
+synthetic data; dbt itself, `dbt docs generate` and the comments written
+by `persist_docs` were not run.
+
+**Why:**
+- **Docs that live with the code stay true.** Descriptions sit next to
+  the SQL and are reviewed in the same commit, and a test makes a missing
+  one fail CI instead of shipping an empty docs page. A wiki page written
+  once drifts from the models within weeks.
+- **Docs blocks keep definitions consistent.** `loaded_at` means the same
+  thing in the source, staging and the fact table; writing it once means a
+  correction lands everywhere. The overview turns the site into an
+  onboarding page: a new analyst learns which table to start from and that
+  hours are UTC but days are local.
+- **The lineage graph** is the most useful part of dbt docs: it is built
+  from `ref()` and `source()`, so it is always exactly what runs. It shows
+  where a column comes from (upstream) and what a change will affect
+  (downstream).
+- **Exposures make consumers visible.** Without one, the graph ends at
+  the marts and nobody can tell that a report reads `fct_weather_daily`.
+  With it, `dbt build --select +exposure:daily_weather_report` builds and
+  tests exactly what that report needs, and someone renaming a column can
+  see who to warn first. `maturity` signals how much to trust it.
+- **persist_docs** puts the same descriptions where people query: psql,
+  DBeaver, a BI tool. Those people may never open the dbt site.
+- **`--static`** bundles the site into one HTML file that opens without a
+  web server (and could be attached to a CI run or published as-is);
+  `dbt docs serve` would need a port opened on the container.
+
+**Try it:**
+```bash
+pytest -q tests/test_dbt_docs.py
+docker compose up -d --build
+docker compose exec airflow-scheduler dbt build
+docker compose exec airflow-scheduler dbt docs generate --static
+# open dbt/target/static_index.html in a browser; try the lineage graph button
+docker compose exec warehouse psql -U weather -d weather -c '\d+ marts.fct_weather_daily'
+# the Description column shows the YAML descriptions
+docker compose exec airflow-scheduler dbt ls --select +exposure:daily_weather_report
+docker compose exec airflow-scheduler dbt compile --select daily_weather_report
+# paste dbt/target/compiled/weather_elt/analyses/daily_weather_report.sql into psql
+```

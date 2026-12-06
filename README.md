@@ -36,7 +36,7 @@ again.
 ```
 dags/             Airflow DAGs (orchestration only, no business logic)
 src/weather_elt/  Python extract and load code, imported by the DAGs
-dbt/              dbt project: sources, staging models, marts, tests
+dbt/              dbt project: sources, staging models, marts, tests, docs
 Dockerfile        Airflow image with dbt installed
 sql/              DDL for the raw schema
 tests/            unit tests (pytest)
@@ -283,6 +283,33 @@ docker compose exec airflow-scheduler dbt test                        # all test
 docker compose exec airflow-scheduler dbt test --select fct_weather_daily
 docker compose exec airflow-scheduler dbt test --select test_type:singular
 docker compose exec airflow-scheduler dbt test --store-failures       # keep the failing rows
+```
+
+### Documentation and lineage
+
+Every model, source, seed and column has a description in the YAML files
+next to the models (longer, shared ones in
+[`dbt/models/docs.md`](dbt/models/docs.md)). Generate the docs site with
+the lineage graph:
+
+```bash
+docker compose exec airflow-scheduler dbt docs generate --static
+# then open dbt/target/static_index.html in a browser (one self-contained file)
+```
+
+The descriptions are also written into PostgreSQL as comments
+(`persist_docs`), so `\d+ marts.fct_weather_daily` in psql shows them.
+
+The exposure [`daily_weather_report`](dbt/models/exposures.yml) records
+who uses the marts: the query in
+[`dbt/analyses/daily_weather_report.sql`](dbt/analyses/daily_weather_report.sql)
+(the last 14 complete days per city). Build exactly what it needs, and get
+runnable SQL for it, with:
+
+```bash
+docker compose exec airflow-scheduler dbt build --select +exposure:daily_weather_report
+docker compose exec airflow-scheduler dbt compile --select daily_weather_report
+# compiled SQL: dbt/target/compiled/weather_elt/analyses/daily_weather_report.sql
 ```
 
 To run dbt on the laptop instead (against `localhost:5433`):

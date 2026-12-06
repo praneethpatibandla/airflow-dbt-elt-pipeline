@@ -16,7 +16,7 @@ models:
       A view: no copy of the data, always reflects the latest raw rows.
     columns:
       - name: weather_hour_id
-        description: Surrogate key, md5 of location_name and the hour.
+        description: "{{ doc('weather_hour_id') }}"
         data_tests:
           - unique
           - not_null
@@ -72,6 +72,6 @@ models:
       - name: extracted_at
         description: When the API was called.
       - name: loaded_at
-        description: When the raw row was loaded.
+        description: "{{ doc('loaded_at') }}"
       - name: load_id
-        description: Id of the loader run that produced the raw row.
+        description: "{{ doc('load_id') }}"

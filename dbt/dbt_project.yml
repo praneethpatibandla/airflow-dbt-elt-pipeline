@@ -10,6 +10,7 @@ version: "1.0.0"
 profile: weather
 
 model-paths: ["models"]
+analysis-paths: ["analyses"]
 seed-paths: ["seeds"]
 macro-paths: ["macros"]
 test-paths: ["tests"]
@@ -31,6 +32,12 @@ vars:
 
 models:
   weather_elt:
+    # Write the YAML descriptions into the database as COMMENTs on the
+    # tables, views and columns, so they also show up in psql (\d+) and in
+    # any SQL client, not only on the dbt docs site.
+    +persist_docs:
+      relation: true
+      columns: true
     # Staging: one cleaned, typed model per source table. Views are cheap
     # (no copy of the data) and always show the latest raw rows.
     staging:

@@ -108,12 +108,12 @@ models:
       (delete+insert on location_key and date_key).
     columns:
       - name: weather_hour_id
-        description: Surrogate key of the row, md5 of location_name and the hour (same as staging).
+        description: "{{ doc('weather_hour_id') }}"
         data_tests:
           - unique
           - not_null
       - name: location_key
-        description: Key of the location in dim_location.
+        description: "{{ doc('location_key') }}"
         data_tests:
           - not_null
           # Every fact row points at an existing location (a foreign key
@@ -145,9 +145,9 @@ models:
       - name: weather_code
         description: WMO weather interpretation code.
       - name: loaded_at
-        description: When the raw row was loaded. Drives the incremental filter.
+        description: "{{ doc('loaded_at') }}"
       - name: load_id
-        description: Id of the loader run that produced the raw row.
+        description: "{{ doc('load_id') }}"
 
   - name: fct_weather_daily
     description: >
@@ -163,7 +163,7 @@ models:
           - unique
           - not_null
       - name: location_key
-        description: Key of the location in dim_location.
+        description: "{{ doc('location_key') }}"
         data_tests:
           - not_null
           # Every fact row points at an existing location (a foreign key
@@ -197,7 +197,7 @@ models:
               min_value: 1
               max_value: 25
       - name: is_complete_day
-        description: True when every hour of the local day has a temperature.
+        description: "{{ doc('is_complete_day') }}"
       - name: min_temperature_c
         description: Lowest hourly temperature of the day, in degrees Celsius.
       - name: max_temperature_c

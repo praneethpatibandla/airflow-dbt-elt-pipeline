@@ -27,7 +27,7 @@ was added and why.
 - [x] 14. Incremental fact model: fct_weather_hourly
 - [x] 15. Daily summary mart (min / max / mean temperature, total precipitation)
 - [x] 16. dbt tests: generic, relationships, accepted values and singular tests
-- [ ] 17. dbt docs, model descriptions and an exposure for the marts
+- [x] 17. dbt docs, model descriptions and an exposure for the marts
 
 ## Phase 5 - Production readiness
 - [ ] 18. Backfills with catchup and Airflow data intervals

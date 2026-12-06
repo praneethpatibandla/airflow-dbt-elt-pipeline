@@ -66,10 +66,10 @@ sources:
           - name: extracted_at
             description: When the API was called (UTC).
           - name: loaded_at
-            description: When the row was inserted. Used for freshness.
+            description: "{{ doc('loaded_at') }}"
             data_tests:
               - not_null
           - name: load_id
-            description: Id of the loader run that inserted the row.
+            description: "{{ doc('load_id') }}"
           - name: source_file
             description: Landing file the row came from, relative to the landing folder.
