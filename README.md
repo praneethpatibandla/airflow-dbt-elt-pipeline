@@ -158,7 +158,9 @@ WEATHER_START_DATE=2026-11-20 WEATHER_END_DATE=2026-11-22 \
 ## Run it with Airflow
 
 The DAG [`dags/weather_elt_daily.py`](dags/weather_elt_daily.py) runs the
-extract, the load and then dbt every day at 06:00 UTC, for yesterday (UTC).
+extract, the load and then dbt every day at 06:00 UTC. Each run loads one
+UTC day: the one in its data interval, which for a scheduled run is the
+day before it fires (see [Backfills](#backfills-and-catchup) below).
 
 ```bash
 docker compose up -d
@@ -176,12 +178,41 @@ dependency order; a failed model or test fails the task, so a red run in the
 UI means the data in the marts should not be trusted yet. The dbt output is
 in that task's log.
 
-The extract task decides the date window and returns it; the load task
-receives that window, so both tasks always work on the same days, even if
-the load is retried after midnight. The task code lives in
+The extract task works out the date window from the run and returns it;
+the load task receives that window, so both tasks always work on the same
+days, even if the load is retried after midnight. The task code lives in
 [`src/weather_elt/pipeline.py`](src/weather_elt/pipeline.py) and
 [`src/weather_elt/transform.py`](src/weather_elt/transform.py); the DAG file
 only wires it together.
+
+### Backfills and catchup
+
+Every run has a **data interval**, the 24 hours before it fires: the run at
+2026-12-02 06:00 covers `[12-01 06:00, 12-02 06:00)` and loads 2026-12-01.
+The day comes from the run, not from the clock, so a run for an old day
+loads that old day, whenever it executes.
+
+- **Catchup:** the DAG has `catchup=True` and starts on 2026-11-01. When you
+  switch it on, Airflow creates a run for every missed day since then and
+  works through them oldest first, one at a time (`max_active_runs=1`).
+- **Backfill:** to (re)load a range of past days on purpose, create a
+  backfill. Runs are named by the time they *fire*, so to load Nov 10 to
+  Nov 12, ask for the runs of Nov 11 to Nov 13:
+
+```bash
+docker compose exec airflow-scheduler airflow backfill create \
+  --dag-id weather_elt_daily --from-date 2026-11-11 --to-date 2026-11-13 \
+  --max-active-runs 1 --reprocess-behavior completed --dry-run
+# check the listed runs, then run the same command without --dry-run
+```
+
+Reruns are safe: the extract overwrites the landing files, the load replaces
+those days in the raw table, and dbt's incremental fact picks the reloaded
+days up by their new `loaded_at`. To clear and rerun a single day from the
+UI: the run -> **Clear**.
+
+Running `python -m weather_elt.extract` / `load` by hand still uses
+`WEATHER_START_DATE` / `WEATHER_END_DATE` (default: yesterday).
 
 ## Transform with dbt
 

@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 from tests.test_extract import FakeClient
 from tests.test_load import FakeConnection
 from weather_elt.config import ConfigError
-from weather_elt.pipeline import run_extract, run_load, settings_for_window
+from weather_elt.pipeline import (
+    run_extract,
+    run_load,
+    settings_for_window,
+    window_from_interval,
+)
 
 TODAY = date(2026, 12, 1)
 
@@ -90,3 +95,48 @@ def test_load_closes_the_connection_when_it_fails(tmp_path):
             connect=lambda **_: conn,
         )
     assert closed == [True]
+
+
+def utc(*args: int) -> datetime:
+    return datetime(*args, tzinfo=timezone.utc)
+
+
+def test_window_from_interval_for_the_daily_schedule():
+    # The run that fires at 06:00 on Dec 2 covers the 24 hours before it.
+    window = window_from_interval(utc(2026, 12, 1, 6), utc(2026, 12, 2, 6))
+    assert window == {"start_date": "2026-12-01", "end_date": "2026-12-01"}
+
+
+def test_window_from_interval_for_midnight_and_multi_day_intervals():
+    assert window_from_interval(utc(2026, 12, 1), utc(2026, 12, 2)) == {
+        "start_date": "2026-12-01",
+        "end_date": "2026-12-01",
+    }
+    assert window_from_interval(utc(2026, 11, 1, 6), utc(2026, 11, 8, 6)) == {
+        "start_date": "2026-11-01",
+        "end_date": "2026-11-07",
+    }
+
+
+def test_window_from_interval_converts_to_utc_first():
+    # 23:00 in Los Angeles on Nov 30 is already Dec 1 in UTC.
+    la = timezone(timedelta(hours=-8))
+    start = datetime(2026, 11, 30, 23, tzinfo=la)
+    window = window_from_interval(start, start + timedelta(days=1))
+    assert window == {"start_date": "2026-12-01", "end_date": "2026-12-01"}
+
+
+def test_window_from_interval_rejects_short_and_naive_intervals():
+    with pytest.raises(ConfigError, match="whole UTC day"):
+        window_from_interval(utc(2026, 12, 1, 6), utc(2026, 12, 1, 6))
+    with pytest.raises(ConfigError, match="time zone aware"):
+        window_from_interval(datetime(2026, 12, 1), datetime(2026, 12, 2))
+
+
+def test_run_extract_uses_the_run_window_over_the_environment(tmp_path):
+    # A catchup run for an old day: the environment says nothing (yesterday),
+    # the data interval says Nov 5. The interval wins.
+    client = FakeClient()
+    window = {"start_date": "2026-11-05", "end_date": "2026-11-05"}
+    assert run_extract(make_env(tmp_path), today=TODAY, client=client, window=window) == window
+    assert (tmp_path / "landing" / "oslo" / "2026-11-05.json").exists()

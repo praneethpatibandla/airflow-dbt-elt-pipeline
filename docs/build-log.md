@@ -1293,3 +1293,93 @@ docker compose exec airflow-scheduler dbt ls --select +exposure:daily_weather_re
 docker compose exec airflow-scheduler dbt compile --select daily_weather_report
 # paste dbt/target/compiled/weather_elt/analyses/daily_weather_report.sql into psql
 ```
+
+## 18. Backfills with catchup and Airflow data intervals
+
+**What:** Each DAG run now loads the day it is *responsible for*, instead
+of "yesterday according to the clock":
+
+- `window_from_interval(start, end)` in `src/weather_elt/pipeline.py`
+  turns a run's data interval into the UTC days to load: from `start`'s
+  date up to, but not including, `end`'s date. `run_extract` takes that
+  window (`window=`) and uses it instead of `WEATHER_START_DATE` /
+  `WEATHER_END_DATE`; without one (running the module by hand) nothing
+  changes.
+- The DAG's schedule is now
+  `CronTriggerTimetable("0 6 * * *", timezone="UTC", interval=timedelta(days=1))`:
+  still 06:00 UTC every day, but each run's data interval is the 24 hours
+  before it fires. The run at 2026-12-02 06:00 covers
+  `[12-01 06:00, 12-02 06:00)` and loads 2026-12-01.
+- The `extract` task asks Airflow for `data_interval_start` and
+  `data_interval_end` (TaskFlow fills in arguments named after context
+  variables) and passes the window on; `load` already used whatever window
+  `extract` returned (step 08), so it needed no change.
+- `catchup=True`, with `start_date` 2026-11-02 06:00, so the first run
+  loads 2026-11-01. `max_active_runs=1` makes catchup runs go one at a time.
+- Tests: `window_from_interval` for the daily schedule, midnight and
+  multi-day intervals, time zone conversion and bad intervals; an extract
+  for an old day writes that day's files. `tests/test_dags.py` now expects
+  `catchup=True` and, where Airflow is installed, checks that the first
+  scheduled run's interval maps to 2026-11-01.
+
+Airflow was not run while making this step (it is not installed here), so
+the two Airflow-only tests were skipped; the window logic is covered by
+plain unit tests.
+
+**Why:**
+- **"Yesterday" is a bug waiting for a late run.** If the scheduler is down
+  for two days, a clock-based pipeline loads only the latest day when it
+  comes back and silently skips the others. A run that knows *its* day can
+  be late, retried or rerun weeks later and still load the right data.
+  This is the most common Airflow interview topic after "what is a DAG":
+  *logical date / data interval vs. the time a task actually runs*.
+- **Data intervals in Airflow 3.** In Airflow 2 a cron schedule meant the
+  interval *between* two cron ticks, and a run started at the *end* of its
+  interval (a confusing classic). Airflow 3 changed the default for cron
+  strings to `CronTriggerTimetable`, where a run's interval has zero length
+  (start == end == the time it fires). Giving the timetable an `interval`
+  makes it explicit again: "this run covers the 24 hours before it".
+  Turning the interval into *UTC dates* in our own small function keeps the
+  rule testable and independent of the 06:00 firing time.
+- **Catchup vs. backfill.** *Catchup* is automatic: when a DAG is switched
+  on (or the scheduler was down) Airflow creates the runs for every missed
+  interval since `start_date`. A *backfill* is on demand: you ask for runs
+  over a past date range, for example after fixing a bug or adding a city.
+  Both are only safe because every step is **idempotent**: the extract
+  overwrites files (05), the load replaces whole days in one transaction
+  (07), and the incremental dbt fact replaces location-days it sees again
+  (14). Without that, a backfill would duplicate data.
+- **One run at a time.** Catchup can create dozens of runs at once.
+  `max_active_runs=1` makes them run oldest first, sequentially, so two runs
+  never replace rows in the same table or run `dbt build` concurrently, and
+  the free API is not flooded. (A larger pipeline would allow a few in
+  parallel and rely on per-day isolation.)
+- **Backfills and the incremental fact.** `fct_weather_hourly` picks up new
+  raw rows by `loaded_at`, not by the weather date, so a backfill of an old
+  day is processed by the next `dbt build` like any other load. Filtering
+  on the weather date instead would have missed it.
+- **Limits.** The forecast endpoint only serves the last few months; for
+  older history the archive endpoint (see `open_meteo.py`) would be needed,
+  and `MAX_WINDOW_DAYS` caps a single window at 92 days.
+
+**Try it:**
+```bash
+pytest -q tests/test_pipeline.py tests/test_dags.py
+docker compose up -d --build
+docker compose exec airflow-scheduler airflow dags unpause weather_elt_daily
+# catchup: one run per day since 2026-11-01 appears in the UI, run one by one
+docker compose exec airflow-scheduler airflow dags list-runs weather_elt_daily
+docker compose exec warehouse psql -U weather -d weather -c "
+  select weather_date, count(*) from raw.weather_responses group by 1 order by 1;"
+```
+Backfill a range on purpose (runs are named by the time they fire, so the
+runs of Nov 11 to Nov 13 load Nov 10 to Nov 12):
+```bash
+docker compose exec airflow-scheduler airflow backfill create \
+  --dag-id weather_elt_daily --from-date 2026-11-11 --to-date 2026-11-13 \
+  --max-active-runs 1 --reprocess-behavior completed --dry-run
+# then the same command without --dry-run
+```
+If you do not want a month of catchup runs on the first start, switch the
+DAG on and mark the old runs as success in the UI, or set `catchup=False`
+locally.

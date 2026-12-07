@@ -53,4 +53,28 @@ def test_dag_loads_with_extract_then_load_then_dbt():
     assert set(dag.task_ids) == {"extract", "load", "dbt_build"}
     assert dag.get_task("load").upstream_task_ids == {"extract"}
     assert dag.get_task("dbt_build").upstream_task_ids == {"load"}
-    assert dag.catchup is False
+    # Step 18: past intervals are caught up, one run at a time.
+    assert dag.catchup is True
+    assert dag.max_active_runs == 1
+
+
+def test_scheduled_run_covers_the_previous_utc_day():
+    pytest.importorskip("airflow")
+    import pendulum
+    from airflow.models import DagBag
+    from airflow.timetables.base import TimeRestriction
+
+    from weather_elt.pipeline import window_from_interval
+
+    dag = DagBag(dag_folder=str(DAGS_DIR), include_examples=False).get_dag("weather_elt_daily")
+    # The first scheduled run: fires at the start_date, covers the day before.
+    info = dag.timetable.next_dagrun_info(
+        last_automated_data_interval=None,
+        restriction=TimeRestriction(earliest=dag.start_date, latest=None, catchup=True),
+    )
+    assert info.run_after == pendulum.datetime(2026, 11, 2, 6, tz="UTC")
+    interval = info.data_interval
+    assert window_from_interval(interval.start, interval.end) == {
+        "start_date": "2026-11-01",
+        "end_date": "2026-11-01",
+    }
