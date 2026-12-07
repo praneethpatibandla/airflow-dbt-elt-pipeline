@@ -93,6 +93,7 @@ default, so nothing must be set to get started.
 | `WEATHER_START_DATE` / `WEATHER_END_DATE` | yesterday (UTC) | inclusive date window, `YYYY-MM-DD` |
 | `WEATHER_LANDING_DIR` | `data/landing` | where raw API responses are saved |
 | `WAREHOUSE_HOST` / `_PORT` / `_DB` / `_USER` / `_PASSWORD` | `localhost` / `5433` / `weather` / `weather` / `weather` | warehouse connection |
+| `ALERT_WEBHOOK_URL` | empty (log only) | chat webhook for failure alerts |
 
 Inside the Airflow containers, `docker-compose.yml` points the warehouse
 settings at the `warehouse` service and the landing folder at the mounted
@@ -213,6 +214,22 @@ UI: the run -> **Clear**.
 
 Running `python -m weather_elt.extract` / `load` by hand still uses
 `WEATHER_START_DATE` / `WEATHER_END_DATE` (default: yesterday).
+
+### Retries, timeouts and alerts
+
+Set in `DEFAULT_ARGS` in the DAG, with the logic in
+[`src/weather_elt/failures.py`](src/weather_elt/failures.py):
+
+- **Retries:** a failed task is retried twice, after about 2 and then 4
+  minutes. Errors that would fail again in the same way (bad settings, a
+  corrupt landing file, a failing dbt test) skip the retries and fail at
+  once.
+- **Timeouts:** `extract` 15 minutes, `load` 10, `dbt_build` 30. A task
+  that runs longer is stopped and counts as failed.
+- **Alerts:** when a task has failed for good, an alert with the task, the
+  run, the error and a link to the log is written to the task log and, if
+  `ALERT_WEBHOOK_URL` is set in `.env`, posted to that webhook (for example
+  a Slack incoming webhook). Retries are only logged.
 
 ## Transform with dbt
 

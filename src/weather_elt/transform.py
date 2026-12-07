@@ -32,8 +32,19 @@ log = logging.getLogger(__name__)
 DEFAULT_DBT_DIR = REPO_ROOT / "dbt"
 
 
+# dbt's exit codes: 1 means it ran, but a model or test failed (the data or
+# the SQL is wrong, so running it again gives the same result); 2 means it
+# could not run at all (bad profile, warehouse unreachable), which may be
+# temporary.
+DBT_EXIT_FAILURE = 1
+
+
 class DbtError(RuntimeError):
     """dbt exited with a non-zero code (a model failed, a test failed, ...)."""
+
+    def __init__(self, message: str, returncode: int | None = None):
+        super().__init__(message)
+        self.returncode = returncode
 
 
 def dbt_command(
@@ -95,7 +106,7 @@ def run_dbt(
         # dbt exits with 1 when a model or test failed and 2 when it could not
         # run at all (bad profile, warehouse unreachable). Either way the task
         # must fail; the reason is in the lines logged above.
-        raise DbtError(f"{args[0]} {args[1]} failed with exit code {returncode}")
+        raise DbtError(f"{args[0]} {args[1]} failed with exit code {returncode}", returncode)
     return lines
 
 

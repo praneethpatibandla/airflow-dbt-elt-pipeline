@@ -51,6 +51,9 @@ x-airflow-common: &airflow-common
     # Read by src/weather_elt/config.py. Empty means "use the built-in list".
     WEATHER_LOCATIONS: ${WEATHER_LOCATIONS:-}
     WEATHER_LANDING_DIR: /opt/airflow/data/landing
+    # Chat webhook that failure alerts are posted to (Slack incoming webhook
+    # or anything accepting {"text": ...}). Empty: alerts are only logged.
+    ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
     # dbt finds its project and profiles.yml in the mounted dbt/ folder, so
     # `dbt debug` / `dbt build` work from any directory in the container.
     DBT_PROJECT_DIR: /opt/airflow/dbt

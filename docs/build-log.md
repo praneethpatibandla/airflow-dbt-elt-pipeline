@@ -1383,3 +1383,89 @@ docker compose exec airflow-scheduler airflow backfill create \
 If you do not want a month of catchup runs on the first start, switch the
 DAG on and mark the old runs as success in the UI, or set `catchup=False`
 locally.
+
+## 19. Retries, timeouts and failure alerting callbacks
+
+**What:** The DAG now decides what to do when something goes wrong:
+
+- `DEFAULT_ARGS` in `dags/weather_elt_daily.py` gives every task 2 retries
+  with exponential backoff (about 2, then 4 minutes, capped at 15), an
+  `execution_timeout` (15 minutes; `load` 10; `dbt_build` 30), an
+  `on_failure_callback` and an `on_retry_callback`.
+- New module `src/weather_elt/failures.py`:
+  - `is_permanent(exc)` sorts errors into *temporary* (timeouts, connection
+    errors, dbt unable to connect) and *permanent* (`ConfigError`,
+    `LandingFileError`, dbt exit code 1 = a model or test failed).
+  - `fail_fast()` is a context manager each task runs its work in: it
+    re-raises permanent errors as Airflow's `AirflowFailException`, which
+    fails the task immediately and skips the remaining retries.
+  - `on_task_failure(context)` builds an alert from the task context (DAG,
+    task, run id, attempt, error, log link), writes it to the log at ERROR
+    level and posts it as `{"text": ...}` to `ALERT_WEBHOOK_URL` when that
+    is set. It never raises. `on_task_retry` only logs a warning.
+- `DbtError` now keeps dbt's exit code (`returncode`).
+- `ALERT_WEBHOOK_URL` is passed into the containers by
+  `docker-compose.yml` and documented in `.env.example` and the README.
+- Tests: `tests/test_failures.py` covers the error classification,
+  `fail_fast`, the alert text, a sparse context, and the webhook (sent, not
+  configured, failing) with a fake `post`. `tests/test_dags.py` checks
+  retries, timeouts and callbacks on every task (Airflow-only, skipped here).
+
+Airflow and the webhook were not run while making this step.
+
+**Why:**
+- **Two layers of retries, at two time scales.** The HTTP client retries
+  a single request within seconds (step 04): good for a dropped
+  connection. Airflow retries the *whole task* minutes later: good for an
+  API or database that is down for a few minutes. Exponential backoff gives
+  a struggling service room to recover instead of hammering it.
+- **Not every failure deserves a retry.** A failing dbt test or a corrupt
+  file fails identically on every attempt; retrying only delays the alert
+  by 6+ minutes and wastes the warehouse's time. Classifying errors as
+  transient vs. permanent is a common interview question ("which errors
+  would you retry?"). The answer here is exactly the same rule the API
+  client uses for 5xx vs. 4xx, applied one level up. Retries are only safe
+  because every task is idempotent (steps 05, 07, 14).
+- **Timeouts turn hangs into failures.** Without `execution_timeout`, a
+  stuck network call or a lock in PostgreSQL keeps a task "running"
+  forever, and with `max_active_runs=1` that blocks every later run, with
+  no alert, because nothing failed. A timeout makes it a normal, visible,
+  retryable failure. The limits are generous multiples of normal run times.
+- **Alert on failure, not on retry.** A retry that then succeeds needs no
+  human, so it is only logged; the alert goes out once the last attempt
+  has failed. Alerts that fire for every hiccup get muted, and then the
+  real one is missed.
+- **A good alert answers "what, where, why, and where do I look"** without
+  opening the UI: DAG and task, run id (which day), the error, and a link
+  to the log.
+- **The callback must not fail.** It runs after the task has already
+  failed; if posting to the webhook raised, the original error could be
+  buried under a new one. So it catches and logs its own errors, and the
+  context is read defensively. The logic sits in `src/` and is tested with
+  plain dicts; the DAG only wires it in (same split as steps 08 and 12).
+- **The webhook URL is a secret** (anyone with it can post to the
+  channel), so it comes from `.env`, which git ignores, never from code. In
+  production you would keep it in an Airflow connection or a secrets
+  backend (e.g. Azure Key Vault). Airflow also has provider notifiers
+  (Slack, Teams, email); a small custom callback shows what they do and
+  needs no extra packages or accounts.
+
+**Try it:**
+```bash
+pytest -q tests/test_failures.py tests/test_transform.py tests/test_dags.py
+```
+See a retry, then a permanent failure, with the stack running:
+```bash
+docker compose up -d --build
+# temporary: stop the warehouse, trigger a run, and watch `load` go to
+# "up_for_retry" (yellow) in the UI; start it again before the retries run out
+docker compose stop warehouse
+docker compose exec airflow-scheduler airflow dags trigger weather_elt_daily
+docker compose start warehouse
+# permanent: break a dbt test as in step 16 and trigger again; dbt_build fails
+# at once with "not retrying, permanent error" and the alert is in its log
+```
+Send alerts to Slack: create an incoming webhook in a Slack workspace you
+own (Slack app -> Incoming Webhooks), put the URL in `.env` as
+`ALERT_WEBHOOK_URL=...`, then `docker compose up -d` to pass it in. Any
+other tool that accepts a POST with `{"text": "..."}` works too.

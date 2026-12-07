@@ -78,3 +78,17 @@ def test_scheduled_run_covers_the_previous_utc_day():
         "start_date": "2026-11-01",
         "end_date": "2026-11-01",
     }
+
+
+def test_tasks_have_retries_timeouts_and_alerts():
+    pytest.importorskip("airflow")
+    from datetime import timedelta
+
+    from airflow.models import DagBag
+
+    dag = DagBag(dag_folder=str(DAGS_DIR), include_examples=False).get_dag("weather_elt_daily")
+    for task in dag.tasks:
+        assert task.retries == 2, task.task_id
+        assert task.execution_timeout is not None, task.task_id
+        assert task.on_failure_callback, task.task_id
+    assert dag.get_task("dbt_build").execution_timeout == timedelta(minutes=30)

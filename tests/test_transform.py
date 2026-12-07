@@ -89,8 +89,11 @@ def test_run_dbt_passes_the_environment_without_colors():
 @pytest.mark.parametrize("returncode", [1, 2])
 def test_run_dbt_raises_when_dbt_fails(returncode):
     popen = FakePopen(["Failure in test not_null_stg_weather_hourly_observed_at"], returncode)
-    with pytest.raises(DbtError, match=f"exit code {returncode}"):
+    with pytest.raises(DbtError, match=f"exit code {returncode}") as caught:
         run_dbt(["dbt", "build"], env={}, popen=popen)
+    # Kept on the exception so the DAG can tell a failed test (1) from a
+    # dbt that could not run at all (2); see weather_elt.failures.
+    assert caught.value.returncode == returncode
 
 
 def test_run_dbt_build_runs_dbt_build():
