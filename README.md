@@ -370,5 +370,17 @@ cd dbt && DBT_PROFILES_DIR=. ../.venv-dbt/bin/dbt debug
 ## Run the tests
 
 ```bash
-pytest -q
+pip install -r requirements-dev.txt   # adds ruff and PyYAML
+ruff check .                          # lint
+pytest -q                             # unit tests (Airflow tests skip without Airflow)
 ```
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
+on every push to `main` and every pull request, with no Docker or database:
+
+| Job | What it checks |
+| --- | --- |
+| `lint` | `ruff check .` |
+| `test` | `pytest` on Python 3.10 and 3.12 |
+| `airflow` | installs the Airflow version from the `Dockerfile` and loads the DAG (import errors, task order, schedule, retries) |
+| `dbt` | `dbt parse`: every model, ref, source, test and YAML file compiles |

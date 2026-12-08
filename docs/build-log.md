@@ -1469,3 +1469,86 @@ Send alerts to Slack: create an incoming webhook in a Slack workspace you
 own (Slack app -> Incoming Webhooks), put the URL in `.env` as
 `ALERT_WEBHOOK_URL=...`, then `docker compose up -d` to pass it in. Any
 other tool that accepts a POST with `{"text": "..."}` works too.
+
+## 20. GitHub Actions CI: ruff, pytest, DAG import check and dbt parse
+
+**What:** A CI workflow,
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml), that runs on
+every push to `main`, every pull request, and on demand. It has four
+independent jobs:
+
+- `lint`: `ruff check .`, with the settings in the new `ruff.toml`
+  (pycodestyle, pyflakes and bugbear). Turning it on found two `zip()`
+  calls in `tests/test_load.py` without `strict=`, now fixed.
+- `test`: `pytest` on Python 3.10 and 3.12, after installing the new
+  `requirements-dev.txt` (runtime requirements plus ruff and PyYAML, so the
+  tests that read the YAML files run instead of skipping).
+- `airflow`: installs the same Airflow version as the Docker image (with
+  Airflow's constraints file), creates a throwaway SQLite metadata database
+  and runs `tests/test_dags.py`, so the three DAG tests that skip on a
+  laptop without Airflow finally run.
+- `dbt`: installs `requirements-dbt.txt` and runs `dbt parse`.
+
+Two supporting pieces:
+
+- `tests/conftest.py`: when `WEATHER_ELT_NO_SKIPS=1` (set in the `airflow`
+  job), any skipped test is reported as a failure.
+- `tests/test_ci.py`: checks the workflow against the repo, most importantly
+  that CI tests the Airflow version in the `Dockerfile`'s `FROM` line.
+
+I ran `ruff check .` and `pytest` here (177 passed, 3 Airflow tests
+skipped), and checked that `WEATHER_ELT_NO_SKIPS=1` turns those three
+skips into failures. GitHub Actions, Airflow and dbt were not run while
+making this step: the first real run happens when this commit is pushed.
+
+**Why:**
+- **CI is the safety net for "it works on my machine".** Each push is
+  checked on a clean machine with only what is pinned in the requirements
+  files. A missing dependency, a test that only passes because of a file
+  on the laptop, or a forgotten lint error shows up in minutes, next to
+  the commit that caused it.
+- **Fast checks, no infrastructure.** None of the jobs needs Docker,
+  PostgreSQL or the Open-Meteo API, so they finish in a few minutes and
+  never fail because a service is down. The real database is exercised by
+  running the stack; CI catches the mistakes that need no database. This
+  split (static and unit checks in CI, integration runs in an environment)
+  is the usual answer to "how would you test a pipeline?".
+- **The DAG import check catches the most common Airflow failure.** A DAG
+  with a syntax error, a wrong import or a renamed task does not crash
+  anything loudly: it just disappears from the UI with an "import error"
+  banner, and nothing runs that night. Loading it with `DagBag` in CI and
+  asserting `import_errors == {}` finds it before it is merged.
+- **Same versions as production.** CI installs the Airflow version from
+  the `Dockerfile`, and `test_ci.py` fails if the two drift apart. Airflow
+  is installed with its constraints file, as the Airflow docs recommend:
+  Airflow has hundreds of dependencies, and without the tested pins pip
+  can pick a newer library that breaks it.
+- **A skipped test is a silent pass.** The DAG tests skip when Airflow is
+  missing, which is right on a laptop and wrong in the job whose whole
+  point is to run them. `WEATHER_ELT_NO_SKIPS=1` makes a broken install
+  turn the job red instead of green.
+- **`dbt parse` without a warehouse.** It renders all the Jinja, resolves
+  every `ref()` and `source()`, and validates the YAML (models, tests,
+  docs, exposure) into `manifest.json`, but never opens a connection. A
+  typo in a model name or a test's arguments fails here instead of in the
+  06:00 run. (`profiles.yml` already has defaults for every setting, so no
+  secrets are needed in CI.)
+- **Separate jobs, separate environments.** Airflow and dbt are installed
+  in different jobs for the same reason they live in different virtual
+  environments in the image (step 09): their dependency pins conflict.
+  Separate jobs also run in parallel and show exactly which check failed.
+
+**Try it:**
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest -q -rs
+WEATHER_ELT_NO_SKIPS=1 pytest -q tests/test_dags.py   # fails without Airflow, by design
+```
+Parse the dbt project the way CI does (with the `.venv-dbt` environment
+from the README's dbt section, no database needed):
+```bash
+.venv-dbt/bin/dbt parse --project-dir dbt --profiles-dir dbt
+```
+After pushing, open the repository's **Actions** tab on GitHub to see the
+four jobs; the **Run workflow** button re-runs CI without a new commit.

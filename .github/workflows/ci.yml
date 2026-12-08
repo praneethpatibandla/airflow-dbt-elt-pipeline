@@ -1,0 +1,109 @@
+# Continuous integration: every push to main and every pull request is
+# checked without Docker, a database or the internet API.
+#
+#   lint     ruff, in seconds
+#   test     the unit tests (pure Python, no Airflow)
+#   airflow  install the same Airflow version as the Docker image and load
+#            the DAG with it (import errors, task wiring, retries, schedule)
+#   dbt      `dbt parse`: compiles the whole dbt project (Jinja, refs,
+#            sources, tests, YAML) without connecting to the warehouse
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:   # "Run workflow" button in the Actions tab
+
+# A newer push to the same branch cancels the run that is still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Keep in sync with the FROM line in the Dockerfile (tests/test_ci.py
+  # checks it), so CI loads the DAG with the Airflow that runs it.
+  AIRFLOW_VERSION: "3.0.6"
+  # The official apache/airflow:3.0.6 image runs Python 3.12.
+  AIRFLOW_PYTHON: "3.12"
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Only ruff is needed, at the version pinned in requirements-dev.txt.
+      - run: pip install "$(grep '^ruff==' requirements-dev.txt)"
+      - run: ruff check --output-format=github .
+
+  test:
+    name: Unit tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Oldest supported version and the one in the Airflow image.
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      # -rs lists skipped tests with the reason: here only the Airflow
+      # tests, which the airflow job runs.
+      - run: pytest -q -rs
+
+  airflow:
+    name: DAG import check (Airflow)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AIRFLOW_HOME: ${{ github.workspace }}/.airflow-ci
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      # Any skip (e.g. Airflow failed to import) fails the job instead.
+      WEATHER_ELT_NO_SKIPS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.AIRFLOW_PYTHON }}
+      # Airflow must be installed with its constraints file, which pins every
+      # dependency to versions tested together; without it pip may pick
+      # newer, incompatible ones. pytest is pinned by the same file.
+      - name: Install Airflow
+        run: |
+          CONSTRAINTS="https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${AIRFLOW_PYTHON}.txt"
+          pip install "apache-airflow==${AIRFLOW_VERSION}" pytest --constraint "${CONSTRAINTS}"
+      # A local SQLite metadata database, so nothing in Airflow trips over a
+      # missing one while the DAG is loaded.
+      - run: airflow db migrate
+      - run: pytest -q -rs tests/test_dags.py
+
+  dbt:
+    name: dbt parse
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dbt.txt
+      - run: pip install -r requirements-dbt.txt
+      # profiles.yml has defaults for every WAREHOUSE_* variable, and parse
+      # never opens a connection, so no database is needed. A broken ref(),
+      # a typo in a YAML file or bad Jinja fails here.
+      - run: dbt parse --project-dir dbt --profiles-dir dbt

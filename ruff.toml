@@ -1,0 +1,8 @@
+# Lint settings for `ruff check .` (run locally and in CI).
+target-version = "py310"
+line-length = 120
+
+[lint]
+# E/W: pycodestyle, F: pyflakes (unused imports, undefined names),
+# B: bugbear (likely bugs such as mutable default arguments).
+select = ["E", "F", "W", "B"]

@@ -32,5 +32,5 @@ was added and why.
 ## Phase 5 - Production readiness
 - [x] 18. Backfills with catchup and Airflow data intervals
 - [x] 19. Retries, timeouts and failure alerting callbacks
-- [ ] 20. GitHub Actions CI: ruff, pytest, DAG import check and dbt parse
+- [x] 20. GitHub Actions CI: ruff, pytest, DAG import check and dbt parse
 - [ ] 21. Architecture diagram and final README

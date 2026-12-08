@@ -180,7 +180,7 @@ def test_load_inserts_one_row_per_location_and_day(tmp_path):
     assert conn.statements() == ["ddl", "delete"] + ["insert"] * 4
     inserts = conn.inserts()
     assert len(inserts) == 4
-    by_column = [dict(zip(INSERT_COLUMNS, params)) for params in inserts]
+    by_column = [dict(zip(INSERT_COLUMNS, params, strict=True)) for params in inserts]
     assert {(r["location_name"], r["weather_date"]) for r in by_column} == {
         ("oslo", date(2026, 11, 26)),
         ("oslo", DAY),
@@ -236,7 +236,7 @@ def test_rerun_replaces_rows_instead_of_appending(tmp_path, caplog):
     assert first.statements() == second.statements()
     assert "replaced 0" in caplog.records[0].getMessage()
     assert "replaced 2" in caplog.records[1].getMessage()
-    assert {dict(zip(INSERT_COLUMNS, p))["load_id"] for p in second.inserts()} == {"run-2"}
+    assert {dict(zip(INSERT_COLUMNS, p, strict=True))["load_id"] for p in second.inserts()} == {"run-2"}
 
 
 def test_failed_rerun_keeps_the_old_rows(tmp_path):

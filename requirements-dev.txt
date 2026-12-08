@@ -1,0 +1,7 @@
+# Tools for development and CI, on top of the runtime dependencies:
+#   pip install -r requirements-dev.txt
+-r requirements.txt
+ruff==0.16.9
+# Reads docker-compose.yml, the dbt YAML files and the CI workflow in the
+# tests (those tests are skipped without it).
+PyYAML==6.0.2
