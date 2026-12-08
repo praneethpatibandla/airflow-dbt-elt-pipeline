@@ -33,4 +33,4 @@ was added and why.
 - [x] 18. Backfills with catchup and Airflow data intervals
 - [x] 19. Retries, timeouts and failure alerting callbacks
 - [x] 20. GitHub Actions CI: ruff, pytest, DAG import check and dbt parse
-- [ ] 21. Architecture diagram and final README
+- [x] 21. Architecture diagram and final README

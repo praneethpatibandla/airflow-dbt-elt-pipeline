@@ -1552,3 +1552,62 @@ from the README's dbt section, no database needed):
 ```
 After pushing, open the repository's **Actions** tab on GitHub to see the
 four jobs; the **Run workflow** button re-runs CI without a new commit.
+
+## 21. Architecture diagram and final README
+
+**What:**
+- [`docs/architecture.md`](architecture.md): three Mermaid diagrams, which
+  GitHub draws on the page: the **data flow** (API -> landing files -> raw
+  -> staging -> marts -> report), **one daily run** (the three tasks, which
+  day they load, when a failure is retried and when it alerts), and **where
+  it runs** (the Docker services, the two databases, CI). Then a **table
+  reference**: every table with the code that builds it, its type, grain
+  and how it is refreshed.
+- `README.md`: no longer "work in progress". It now opens with a CI badge,
+  highlights, the architecture summary with a link to the diagrams, and a
+  four-command quick start; the detailed sections below it are unchanged.
+  A last section maps each local piece to its Azure equivalent.
+- `tests/test_docs.py`: every relative link in the README, roadmap and docs
+  points at a file that exists; every dbt model, seed, the raw table and
+  every Docker Compose service appears in `docs/architecture.md`.
+
+The three diagrams were rendered with the Mermaid CLI here to check they
+draw correctly. `pytest` and `ruff` pass; Docker was not run.
+
+**Why:**
+- **A diagram is the first thing a reviewer reads.** An interviewer or a
+  new teammate looks at the README for a minute; the diagram and the
+  highlights decide whether they read further. They should be able to say
+  what the pipeline does, and what is interesting about it, from the top
+  of the page alone.
+- **Diagrams as code.** Mermaid diagrams are text in the repository: they
+  are reviewed in diffs, change in the same commit as the code they
+  describe, and need no drawing tool or exported image that silently goes
+  out of date.
+- **Show the control flow, not only the data flow.** Most pipeline diagrams
+  stop at boxes and arrows between tables. Interview questions are often
+  about what happens when something goes wrong ("the API is down at 06:00,
+  what happens?"), and the run diagram answers that: retries for transient
+  errors, immediate failure for permanent ones, an alert when it gives up,
+  and why reruns are safe.
+- **Grain and refresh pattern for every table.** "What is one row of this
+  table?" and "how does it get updated?" are the two questions anyone
+  using a table asks first. Full rebuild, incremental replace, or view is
+  also the main trade-off in dbt modelling (cost of a rebuild vs.
+  complexity of an incremental model).
+- **Docs that are tested do not rot.** Renaming a model or a file without
+  updating the docs now fails `pytest` (and so CI), the same way a code
+  change that breaks a test does.
+- **Local first, cloud ready.** The Azure table shows the design is not
+  tied to a laptop: orchestration, storage, warehouse, secrets and alerts
+  each map to a managed service, and the Python, SQL and dbt code would
+  carry over almost unchanged.
+
+**Try it:**
+```bash
+pytest -q tests/test_docs.py
+```
+Open `docs/architecture.md` on GitHub to see the diagrams drawn. To preview
+them locally, paste a ```` ```mermaid ```` block into https://mermaid.live,
+or use the Markdown preview of an editor with Mermaid support (VS Code
+needs the "Markdown Preview Mermaid Support" extension).

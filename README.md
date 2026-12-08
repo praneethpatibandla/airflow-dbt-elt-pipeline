@@ -1,16 +1,36 @@
 # airflow-dbt-elt-pipeline
 
+[![CI](https://github.com/praneethpatibandla/airflow-dbt-elt-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/praneethpatibandla/airflow-dbt-elt-pipeline/actions/workflows/ci.yml)
+
 A batch **ELT** pipeline for weather data, built with **Apache Airflow**,
 **PostgreSQL** and **dbt**, all running locally with Docker Compose.
 
 Every day Airflow pulls hourly weather for a list of cities from the free
 [Open-Meteo](https://open-meteo.com/) API (no API key needed), loads the raw
 JSON into PostgreSQL, and runs dbt to turn it into tested staging models and
-analytics marts.
+analytics marts. No cloud account is needed.
 
-> Work in progress. See [ROADMAP.md](ROADMAP.md) for what is done and what is next.
+## Highlights
 
-## What it does
+- **ELT with a replayable raw layer:** API responses are stored untouched
+  as JSONB with load metadata, and all transformation happens in SQL with
+  dbt, so a fixed model is rebuilt from raw without calling the API again.
+- **Idempotent at every step:** reruns overwrite landing files, replace the
+  loaded window in one transaction, and replace whole location-days in an
+  incremental fact table. Loading a day twice never duplicates it.
+- **Airflow done properly:** a thin DAG over tested Python functions; each
+  run loads the day of its data interval, so catchup and backfills work;
+  retries only for transient errors, timeouts on every task, and failure
+  alerts to a chat webhook.
+- **dbt modelling:** a source with freshness checks, a staging view, a star
+  schema (dimensions, an incremental hourly fact, a daily summary by local
+  time zone), a seed for reference data, docs and an exposure.
+- **Data tests:** unique / not-null keys, relationships, accepted values,
+  a custom range test and singular tests that reconcile the facts.
+- **Tested and automated:** about 190 unit tests, ruff, and GitHub Actions
+  CI that also loads the DAG with real Airflow and parses the dbt project.
+
+## Architecture
 
 ```
 Open-Meteo API (hourly weather, JSON)
@@ -31,6 +51,33 @@ API returned it, and transformed there with SQL. If a transformation has a
 bug, it can be fixed and re-run from the raw table without calling the API
 again.
 
+[docs/architecture.md](docs/architecture.md) has the full diagrams (data
+flow, what happens in one daily run including retries and alerts, and the
+Docker services) and a reference of every table with its grain and refresh
+pattern. [docs/build-log.md](docs/build-log.md) explains, step by step, why
+each part is built the way it is.
+
+## Quick start
+
+Needs Docker Desktop (or Docker Engine with Compose v2).
+
+```bash
+cp .env.example .env              # Linux: also set AIRFLOW_UID=$(id -u) in .env
+mkdir -p logs
+docker compose up -d --build      # first build takes a few minutes
+docker compose exec airflow-scheduler airflow dags unpause weather_elt_daily
+```
+
+Open http://localhost:8080: the DAG catches up on every day since its start
+date, one run at a time. Then query the marts:
+
+```bash
+docker compose exec warehouse psql -U weather -d weather \
+  -c "select * from marts.fct_weather_daily where is_complete_day order by local_date desc limit 10;"
+```
+
+The sections below explain each part in detail.
+
 ## Project layout
 
 ```
@@ -40,14 +87,15 @@ dbt/              dbt project: sources, staging models, marts, tests, docs
 Dockerfile        Airflow image with dbt installed
 sql/              DDL for the raw schema
 tests/            unit tests (pytest)
-docs/             build log and design notes
+.github/          CI workflow (GitHub Actions)
+docs/             architecture diagrams and build log
 data/             raw API responses, written at runtime (not committed)
 ```
 
 ## Tech stack
 
-Python, Apache Airflow, PostgreSQL, dbt (dbt-postgres), Docker Compose,
-pytest, GitHub Actions.
+Python 3.10+, Apache Airflow 3, PostgreSQL 16, dbt (dbt-postgres), Docker
+Compose, pytest, ruff, GitHub Actions, Mermaid (diagrams).
 
 ## Setup
 
@@ -384,3 +432,16 @@ on every push to `main` and every pull request, with no Docker or database:
 | `test` | `pytest` on Python 3.10 and 3.12 |
 | `airflow` | installs the Airflow version from the `Dockerfile` and loads the DAG (import errors, task order, schedule, retries) |
 | `dbt` | `dbt parse`: every model, ref, source, test and YAML file compiles |
+
+## Taking it to the cloud
+
+Everything runs on a laptop, but each piece has a managed equivalent, and
+the code would not change much:
+
+| Here | On Azure |
+| --- | --- |
+| Airflow in Docker Compose | a managed Airflow service (for example Apache Airflow jobs in Microsoft Fabric), or Airflow on AKS |
+| `warehouse` PostgreSQL | Azure Database for PostgreSQL, or a warehouse such as Azure Synapse / Databricks SQL (dbt adapters exist for both) |
+| `data/landing/` folder | Azure Data Lake Storage Gen2 container |
+| `.env` secrets | Azure Key Vault, read through an Airflow secrets backend |
+| chat webhook alerts | Teams / Slack webhook, or Azure Monitor alerts |
